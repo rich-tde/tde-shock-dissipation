@@ -5,17 +5,19 @@ import re
 from itertools import combinations
 
 import numpy as np
-import richio
 import unyt as u
 from scipy.integrate import solve_ivp
 
+import richio
 from dev.datapaths import SNAPSHOT_TFB, TDE_PARAMETERS
 from dev.helpers import TDEBasics, positions_and_time, snapshot_time
 
 CODE_LENGTH = richio.units.lscale
 CODE_TIME = richio.units.tscale
 FALLBACK_DIR = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "data", "processed", "FallbackRate")
+    os.path.join(
+        os.path.dirname(__file__), "..", "..", "data", "processed", "FallbackRate"
+    )
 )
 
 
@@ -39,8 +41,20 @@ def schwarzschild_radius(run):
 
 def pw_potential(radius, run):
     """RICH's softened Paczynski–Wiita potential per unit mass."""
-    gm = tde_basics(run).Mbh * u.G
-    r_s, h = schwarzschild_radius(run), softening_radius(run)
+    return softened_pw_potential(
+        radius, tde_basics(run).Mbh, schwarzschild_radius(run), softening_radius(run)
+    )
+
+
+def softened_pw_potential(radius, mass, r_s, h):
+    """Specific PW potential with a harmonic core of radius ``h``.
+
+    All arguments are unitful. Outside the core, Phi = -GM/(r-r_s).
+    Inside, Phi = -GM/(h-r_s) + GM (r²-h²)/(2h(h-r_s)²), matching
+    both potential and force at h. Pass r_s explicitly to distinguish the
+    simulation's rounded Schwarzschild radius from the exact 2GM/c².
+    """
+    gm = mass * u.G
     potential = -gm / (np.maximum(radius, h) - r_s)
     inner = radius < h
     potential[inner] += gm / (2 * h * (h - r_s) ** 2) * (radius[inner] ** 2 - h**2)
@@ -132,7 +146,9 @@ def returning_orbit(run, time_tfb, radius_scale=1.0):
     time = np.linspace(0.0, solution.t[-1], 50000)
     x, y = solution.sol(time)[:2]
     radius = np.hypot(x, y)
-    minima = np.flatnonzero((radius[1:-1] < radius[:-2]) & (radius[1:-1] < radius[2:])) + 1
+    minima = (
+        np.flatnonzero((radius[1:-1] < radius[:-2]) & (radius[1:-1] < radius[2:])) + 1
+    )
     return x * CODE_LENGTH, y * CODE_LENGTH, minima[time[minima] > 0.5 * period][0]
 
 
@@ -167,7 +183,9 @@ def returning_orbit_window(
         arc[peri] + np.array([half_length_rp, -half_length_rp]), arc, phi
     )
     offset = np.deg2rad(phase_offset_deg)
-    window_phi = np.linspace(phi_start + offset, phi_end + offset, resolution, endpoint=False)
+    window_phi = np.linspace(
+        phi_start + offset, phi_end + offset, resolution, endpoint=False
+    )
     window_arc = np.interp(window_phi, phi[::-1], arc[::-1])
     s = (arc[peri] - window_arc + shift) * r_p
     window_phi = np.interp(window_arc - shift, arc, phi)
@@ -200,11 +218,13 @@ def _debris_fallback(run, path):
     x, y, z = bh_frame_positions(snap, run, path)
     vx, vy, vz = bh_frame_velocities(snap, run, path)
     radius = np.sqrt(x[star] ** 2 + y[star] ** 2 + z[star] ** 2)
-    specific_energy = 0.5 * (vx[star] ** 2 + vy[star] ** 2 + vz[star] ** 2) + pw_potential(
-        radius, run
-    )
+    specific_energy = 0.5 * (
+        vx[star] ** 2 + vy[star] ** 2 + vz[star] ** 2
+    ) + pw_potential(radius, run)
     edges = (np.linspace(-10, 5, 601) * tde.energy_spread).to(specific_energy.units)
-    mass, _ = np.histogram(specific_energy, bins=edges, weights=(snap.density * snap.volume)[star])
+    mass, _ = np.histogram(
+        specific_energy, bins=edges, weights=(snap.density * snap.volume)[star]
+    )
     centre = 0.5 * (edges[1:] + edges[:-1])
     bound = centre < 0
     period = tde.orbital_period(centre[bound])
@@ -215,7 +235,8 @@ def _debris_fallback(run, path):
 def mass_scaling(curves, time):
     """Local index d log y / d log M_bh on ``time`` between every pair of runs in ``curves`` = {run: (t, y)}."""
     values = {
-        run: np.interp(time, t, y, left=np.nan, right=np.nan) for run, (t, y) in curves.items()
+        run: np.interp(time, t, y, left=np.nan, right=np.nan)
+        for run, (t, y) in curves.items()
     }
     return {
         (run_a, run_b): np.log10(values[run_a] / values[run_b])

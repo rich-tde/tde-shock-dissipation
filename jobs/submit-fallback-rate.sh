@@ -9,7 +9,16 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 
+# Usage: sbatch jobs/submit-fallback-rate.sh [mode]
+# mode 1/2/3 selects one mass; omitted mode processes all three.
 set -euo pipefail
+
+export FALLBACK_MODE=${1:-0}
+case "$FALLBACK_MODE" in
+    0) export FALLBACK_PARTS=3 ;;
+    1|2|3) export FALLBACK_PARTS=${SLURM_NTASKS} ;;
+    *) echo "mode must be 1, 2, or 3" >&2; exit 1 ;;
+esac
 
 cd /home/hey4/rich_tde
 export OPENBLAS_NUM_THREADS=1
@@ -19,37 +28,40 @@ export PYTHONPATH="/home/hey4/rich_tde/dev${PYTHONPATH:+:$PYTHONPATH}"
 
 # One worker per node keeps the native-snapshot reads on separate network links.
 srun --kill-on-bad-exit=1 bash -c '
-    mode=$((SLURM_PROCID / 3 + 1))
-    part=$((SLURM_PROCID % 3))
+    mode=$FALLBACK_MODE
+    if [[ "$mode" == 0 ]]; then
+        mode=$((SLURM_PROCID / FALLBACK_PARTS + 1))
+    fi
+    part=$((SLURM_PROCID % FALLBACK_PARTS))
     runs=(1e4 1e5 1e6)
     run=${runs[$((mode - 1))]}
     base=data/processed/FallbackRate
-    output=$base/parts/$run-$part
+    output=$base/parts/$run-$FALLBACK_PARTS-$part
     mkdir -p "$output"
-    for kind in flux energy; do
-        if [[ ! -e "$output/$kind-$run.txt" && -e "$base/$kind-$run.txt" ]]; then
-            cp "$base/$kind-$run.txt" "$output/$kind-$run.txt"
-        fi
-    done
+    if [[ ! -e "$output/flux-$run.txt" && -e "$base/flux-$run.txt" ]]; then
+        cp "$base/flux-$run.txt" "$output/flux-$run.txt"
+    fi
     /home/hey4/.conda/envs/richanalysis/bin/python -u \
         works/dynamics/fallback-rate.py --mode "$mode" \
-        --part "$part" --parts 3 --output-dir "$output"
+        --part "$part" --parts "$FALLBACK_PARTS" --output-dir "$output"
 '
 
 # Publish complete tables only after every worker succeeds.
 /home/hey4/.conda/envs/richanalysis/bin/python - <<'PY'
 import os
-import shutil
 
 import numpy as np
 
 import dev
 
 base = "data/processed/FallbackRate"
-for run in ["1e4", "1e5", "1e6"]:
+mode = int(os.environ["FALLBACK_MODE"])
+parts = int(os.environ["FALLBACK_PARTS"])
+runs = ["1e4", "1e5", "1e6"] if mode == 0 else [{1: "1e4", 2: "1e5", 3: "1e6"}[mode]]
+for run in runs:
     rows = {}
-    for part in range(3):
-        path = f"{base}/parts/{run}-{part}/flux-{run}.txt"
+    for part in range(parts):
+        path = f"{base}/parts/{run}-{parts}-{part}/flux-{run}.txt"
         with open(path) as handle:
             header = "".join(
                 line[2:] for line in handle if line.startswith("# ")
@@ -68,8 +80,5 @@ for run in ["1e4", "1e5", "1e6"]:
         fmt=["%d", "%.16e", "%.16e", "%.16e", "%.16e", "%d", "%.16e"],
     )
     os.replace(output + ".partial", output)
-    energy = f"{base}/energy-{run}.txt"
-    shutil.copyfile(f"{base}/parts/{run}-0/energy-{run}.txt", energy + ".partial")
-    os.replace(energy + ".partial", energy)
     print(f"Merged {run}: {len(rows)} snapshots -> {output}", flush=True)
 PY

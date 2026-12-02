@@ -200,4 +200,5 @@ reports
 *.orig
 works/scratch.ipynb
 .*
+*.png
 !.gitignore

@@ -34,6 +34,7 @@ from collections.abc import Generator
 import matplotlib.pyplot as plt
 import numpy as np
 import unyt as u
+from dev.tde import softened_pw_potential
 from matplotlib.axes import Axes
 from matplotlib.axes._secondary_axes import SecondaryAxis
 from matplotlib.figure import Figure
@@ -43,6 +44,7 @@ from scipy.interpolate import interp1d
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError, cKDTree
 
+import dev
 import richio
 
 # ---------------------------------------------------------------------------- #
@@ -72,14 +74,18 @@ TAU_CELL_FRACTION = 0.95  # Fraction of the actual upward tau used for N_cells.
 
 PROFILE_FIGSIZE = (9, 4.6)
 ENERGY_PROFILE_FIGSIZE = (6.4, 4.8)
+SHOW_ABSOLUTE_ENERGY = False  # Set True to restore absolute specific energies.
 MASS_PROFILE_FIGSIZE = (8, 3.4)
+FLOW_PROFILE_FIGSIZE = (7.0, 8.4)
 TIMESCALE_PROFILE_FIGSIZE = (5.5, 4.2)
 HEIGHT_PROFILE_FIGSIZE = (5.5, 3.0)
 OPTICAL_DEPTH_FIGSIZE = (9, 3.6)
 HEIGHT_SCALING_FIGSIZE = (9, 7.6)
 
 NOZZLE_NXY = (384, 384)
-NOZZLE_FIGSIZE = (5.3, 5.5)
+NOZZLE_FIGSIZE = (6.0, 7.5)
+NOZZLE_Z_HALF_HEIGHT = 5 * u.Rsun  # Expand if needed to include all three paths.
+NOZZLE_NZ = 201
 
 
 # ---------------------------------------------------------------------------- #
@@ -296,6 +302,30 @@ def in_hull(points, x):
     return lp.success
 
 
+def sample_flow_fields(
+    fields: dict[str, u.unyt_array], indices: NDArray[np.intp]
+) -> dict[str, u.unyt_array]:
+    """Read flow quantities on selected native cells, retaining physical units.
+
+    Erad is specific radiation energy: u_rad = rho Erad, P_rad = u_rad/3,
+    and T_rad = (u_rad/a)**(1/4) is the radiation energy-equivalent temperature.
+    The speeds are sqrt(vx²+vy²) and abs(vz), both evaluated before averaging.
+    Derive these quantities before averaging, only on the sampled cells.
+    """
+    rho = fields["density"][indices]
+    velocity = fields["velocity"][indices]
+    radiation_density = rho * fields["erad"][indices]
+    return {
+        "gas_pressure": fields["gas_pressure"][indices],
+        "radiation_pressure": radiation_density / 3,
+        "density": rho,
+        "gas_temperature": fields["temperature"][indices],
+        "radiation_temperature": (radiation_density / A_RAD) ** 0.25,
+        "in_plane_velocity": np.linalg.norm(velocity[:, :2], axis=1),
+        "vertical_velocity": np.abs(velocity[:, 2]),
+    }
+
+
 def compute_streamline_profiles(
     fields: dict[str, u.unyt_array],
     energy_fields: dict[str, u.unyt_array],
@@ -308,7 +338,10 @@ def compute_streamline_profiles(
 
     Sample velocity and energy from the nearest native cell in the frozen
     snapshot. Each sampled cell contributes once with its mass rho V.
-    Store the averaged profiles, total sampled mass, and mass flux.
+    Store the averaged profiles, native specific entropy, total sampled mass,
+    and mass flux. Entropy uses the same distinct-cell mass weights as energy.
+    ``flow`` stores mass-weighted pressures, density, temperatures, and
+    velocities, with nonlinear quantities evaluated before averaging.
     """
     # Allocate the specific-energy and energy-density profiles.
     energy_specific_profile = {
@@ -325,6 +358,11 @@ def compute_streamline_profiles(
     mass_flux_profile = u.unyt_array(
         np.empty(len(times)), mass_profile.units / times.units
     )
+    entropy_profile = u.unyt_array(np.empty(len(times)), fields["entropy"].units)
+    flow_profiles = {
+        name: u.unyt_array(np.empty(len(times)), value.units)
+        for name, value in sample_flow_fields(fields, np.array([0])).items()
+    }
 
     # Sample native cells and form the mass-weighted means at each time.
     for i_time, pos, s in trace_streamlines(
@@ -335,6 +373,11 @@ def compute_streamline_profiles(
         rho = fields["density"][cell_indices]
         mass = fields["density"][cell_indices] * fields["volume"][cell_indices]
         mass_slice = np.sum(mass)
+        entropy_profile[i_time] = (
+            np.sum(mass * fields["entropy"][cell_indices]) / mass_slice
+        )
+        for name, value in sample_flow_fields(fields, cell_indices).items():
+            flow_profiles[name][i_time] = np.sum(mass * value) / mass_slice
         mass_profile[i_time] = mass_slice
         mass_flux_profile[i_time] = np.sum(
             fields["density"][cell_indices]
@@ -381,6 +424,8 @@ def compute_streamline_profiles(
         "Ediss_specific"   : Ediss_specific_profile.in_units("erg/g"),
         "Ediss_density"    : Ediss_density_profile.in_units("erg/cm**3"),
         "mass"             : mass_profile,
+        "entropy"          : entropy_profile,
+        "flow"             : flow_profiles,
         "mass_flux"        : mass_flux_profile
     }  # fmt:skip
 
@@ -397,6 +442,7 @@ def load_fields(snap: richio.Snapshot) -> dict[str, u.unyt_array]:
         "erad"        : snap.Erad,
         "dissipation" : snap.dissipation,
         "gas_pressure": snap.pressure,
+        "entropy"     : snap.entropy,
     }  # fmt:skip
 
 
@@ -422,7 +468,11 @@ def get_max_density_cell(
 def get_max_dissipation_cell(
     fields: dict[str, u.unyt_array], r_p: u.unyt_quantity
 ) -> np.intp:
-    """Return the densest native cell in the ROI outside the seed radius cut."""
+    """Maximize volumetric dissipation in the nozzle ROI outside the radius cut.
+
+    Search 0 <= x <= 2 r_p, |y|, |z| <= r_p, and
+    r >= SEED_MIN_RADIUS_RP * r_p. No volume or mass weighting is applied.
+    """
     x, y, z = fields["position"].T
     r = np.sqrt(x**2 + y**2 + z**2)
     # Search 0 <= x <= 2 rp, |y| and |z| <= rp, with r >= SEED_MIN_RADIUS_RP * rp.
@@ -433,7 +483,7 @@ def get_max_dissipation_cell(
         & (np.abs(z) <= r_p)
         & (r >= SEED_MIN_RADIUS_RP * r_p)
     )
-    # Choose the highest-density cell among the candidates.
+    # Choose the highest volumetric dissipation rate among the candidates.
     seed_cell = candidate_cells[np.argmax(fields["dissipation"][candidate_cells])]
     return seed_cell
 
@@ -501,15 +551,16 @@ def get_nozzle_edge_streamlines(
     i_center_cell: int | np.intp,
     tree: cKDTree,
 ) -> u.unyt_array:
-    """Trace the inward/outward edges of the projected launch-seed cloud.
+    """Trace the radial and vertical edges of the projected launch-seed cloud.
 
     Reuse the cohort's aperture, hemisphere and density cuts, then project the
     native seeds onto the main seed's velocity-normal plane. Select the minimum
-    and maximum signed displacement along the BH-to-main-seed radial direction.
+    and maximum signed displacement along the BH-to-main-seed radial direction,
+    and the minimum and maximum signed z coordinate.
     Extra seeds sampled inside their convex hull cannot extend these extrema.
 
-    Return positions with shape ``(len(streamline['t']), 2, 3)`` in the native
-    length unit; axis 1 is ordered inner, outer. Use the existing nearest-cell
+    Return positions with shape ``(len(streamline['t']), 4, 3)`` in the native
+    length unit; axis 1 is ordered inner, outer, lowest, highest. Use the nearest-cell
     midpoint tracer and time samples. These are launch edges, not a guaranteed
     envelope of the entire advected cohort at later times.
     """
@@ -518,9 +569,16 @@ def get_nozzle_edge_streamlines(
     center = fields["position"][i_center_cell]
     radial_direction = center / np.linalg.norm(center)
     radial_offset = (seeds - center) @ radial_direction
-    edge_seeds = seeds[[np.argmin(radial_offset), np.argmax(radial_offset)]]
+    edge_seeds = seeds[
+        [
+            np.argmin(radial_offset),
+            np.argmax(radial_offset),
+            np.argmin(seeds[:, 2]),
+            np.argmax(seeds[:, 2]),
+        ]
+    ]
 
-    paths = u.unyt_array(np.empty((len(streamline["t"]), 2, 3)), seeds.units)
+    paths = u.unyt_array(np.empty((len(streamline["t"]), 4, 3)), seeds.units)
     for i_time, positions, _ in trace_streamlines(
         edge_seeds, streamline["t"], tree, fields["velocity"], MAX_LSTEP
     ):
@@ -533,19 +591,20 @@ def compute_energy_fields(
 ) -> dict[str, u.unyt_array]:
     """Compute native-cell energy densities with the simulation's harmonic core."""
     # Read the native velocity and distance from the BH.
-    v2 = np.sum(fields["velocity"] ** 2, axis=1)
+    kinetic_xy = 0.5 * np.sum(fields["velocity"][:, :2] ** 2, axis=1)
+    kinetic_z = 0.5 * fields["velocity"][:, 2] ** 2
     r = np.sqrt(np.sum(fields["position"] ** 2, axis=1))
 
-    # PW potential with the simulation's harmonic acceleration inside r0.
-    # r_s = 2 r_g; potential and force match continuously at r0.
-    r_s = 2 * u.G * MBH / u.c**2
-    r0 = SMOOTHING_LENGTH_RP * r_p
-    PhiPW = -u.G * MBH / (np.maximum(r, r0) - r_s)
-    inner = r < r0
-    PhiPW[inner] += u.G * MBH * (r[inner] ** 2 - r0**2) / (2 * r0 * (r0 - r_s) ** 2)
+    # Preserve this diagnostic's exact r_s, rather than dev's rounded run value.
+    PhiPW = softened_pw_potential(
+        r, MBH, 2 * u.G * MBH / u.c**2, SMOOTHING_LENGTH_RP * r_p
+    )
     # Assemble the orbital, thermal, radiation, pressure, and heating fields.
     volume_fields = {
-        "orbital"           : fields["density"] * (0.5 * v2 + PhiPW),
+        "orbital"           : fields["density"] * (kinetic_xy + kinetic_z + PhiPW),
+        "potential"         : fields["density"] * PhiPW,
+        "kinetic_xy"        : fields["density"] * kinetic_xy,
+        "kinetic_z"         : fields["density"] * kinetic_z,
         "radiation"         : fields["density"] * fields["erad"],
         "internal"          : fields["density"] * fields["sie"],
         "gas_pressure"      : fields["gas_pressure"],
@@ -850,14 +909,18 @@ def plot_nozzle_geometry(
     r_p: u.unyt_quantity,
     i_center_cell: int | np.intp,
     tree: cKDTree,
-) -> tuple[Figure, Axes]:
-    """Overlay the three streamlines on a richio z=0 density slice.
+) -> tuple[Figure, NDArray]:
+    """Show the nozzle in x-y above its vertical density surface in t-z.
 
-    Fix x/r_p to [-0.5, 1.5] and y/r_p to [-1, 1]. Use richio's default
-    near-plane cell selection and nearest-cell sampling on NOZZLE_NXY.
+    The x-y panel uses a z=0 slice on NOZZLE_NXY, with x/r_p in [-3, 5]
+    and y/r_p in [-4, 4]. The t-z panel samples nearest native cells at
+    (x_main(t), y_main(t), z), following the timescales notebook's vertical
+    surface. Use the tracing times and NOZZLE_NZ uniform absolute heights;
+    expand the configured height range to contain the main/lowest/highest paths.
+    There is no spatial averaging or integration in either density map.
+    Edge curves follow fixed launch seeds, even when the trajectories cross;
+    their x-y positions can differ from the central density-sampling surface.
     """
-    import dev
-
     nozzle_paths = get_nozzle_edge_streamlines(
         fields, streamline, r_p, i_center_cell, tree
     ).in_units("Rsun")
@@ -869,7 +932,13 @@ def plot_nozzle_geometry(
 
     plt.style.use(dev.path)
     nozzle_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, ax = plt.subplots(figsize=NOZZLE_FIGSIZE, constrained_layout=True)
+    fig, (xy_ax, zt_ax) = plt.subplots(
+        2,
+        1,
+        figsize=NOZZLE_FIGSIZE,
+        height_ratios=[1.8, 1],
+        constrained_layout=True,
+    )
     snap.plots.slice(
         fields["density"],
         res=NOZZLE_NXY,
@@ -878,7 +947,7 @@ def plot_nozzle_geometry(
         Z=positions[:, 2],
         slice_coord=0 * u.Rsun,
         box_size=box,
-        ax=ax,
+        ax=xy_ax,
         colorbar_label=r"$\log_{10}[\rho/(\mathrm{g\,cm^{-3}})]$",
         workers=WORKERS,
     )
@@ -887,17 +956,68 @@ def plot_nozzle_geometry(
         (nozzle_paths[:, 0], "Inner edge", nozzle_colors[1]),
         (nozzle_paths[:, 1], "Outer edge", nozzle_colors[6]),
     ]:
-        ax.plot(path[:, 0], path[:, 1], color=color, lw=1.3, label=label)
-    ax.set(
+        xy_ax.plot(path[:, 0], path[:, 1], color=color, lw=1.3, label=label)
+    xy_ax.set(
         xlim=box[[0, 2]],
         ylim=box[[1, 3]],
         xlabel=r"$x\ [R_\odot]$",
         ylabel=r"$y\ [R_\odot]$",
     )
-    ax.legend(loc="upper left", fontsize=9, frameon=True, framealpha=0.85)
+    xy_ax.legend(loc="upper left", fontsize=9, frameon=True, framealpha=0.85)
+    xy_ax.grid(False)
+
+    # Sample the vertical surface through the numerical central trajectory.
+    height = max(
+        NOZZLE_Z_HALF_HEIGHT,
+        1.05 * np.max(np.abs(nozzle_main_path[:, 2])),
+        1.05 * np.max(np.abs(nozzle_paths[:, 2:, 2])),
+    )
+    zspace = np.linspace(-height, height, NOZZLE_NZ)
+    times = streamline["t"]
+    points = u.unyt_array(
+        np.empty((len(times), len(zspace), 3)), nozzle_main_path.units
+    )
+    points[..., :2] = nozzle_main_path[:, None, :2]
+    points[..., 2] = zspace[None, :]
+    indices = tree.query(points.to_value("code_length"), workers=WORKERS)[1]
+    density = fields["density"][indices].in_units("g/cm**3")
+    print(
+        "Nozzle t-z: nearest-cell density at (x_main(t), y_main(t), z); grid:",
+        density.shape,
+        "; t bounds:",
+        times[[0, -1]],
+        "; dt:",
+        times[1] - times[0],
+        "; z bounds:",
+        zspace[[0, -1]],
+        "; dz:",
+        zspace[1] - zspace[0],
+    )
+    richio.plots.scalar_map(
+        density,
+        times,
+        zspace,
+        ax=zt_ax,
+        aspect_equal=False,
+        colorbar_label=r"$\log_{10}[\rho/(\mathrm{g\,cm^{-3}})]$",
+    )
+    for path, label, color in [
+        (nozzle_main_path, "Main", nozzle_colors[0]),
+        (nozzle_paths[:, 2], "Lowest seed", nozzle_colors[1]),
+        (nozzle_paths[:, 3], "Highest seed", nozzle_colors[6]),
+    ]:
+        zt_ax.plot(times, path[:, 2], color=color, lw=1.3, label=label)
+    zt_ax.set(
+        xlim=times[[0, -1]],
+        ylim=zspace[[0, -1]],
+        xlabel=r"$t\ [\mathrm{s}]$",
+        ylabel=r"$z\ [R_\odot]$",
+    )
+    zt_ax.legend(ncols=3, fontsize=8, frameon=True, framealpha=0.85)
+    zt_ax.grid(False)
     plt.show()
     plt.close(fig)
-    return fig, ax
+    return fig, np.array([xy_ax, zt_ax])
 
 
 def plot_timescales(
@@ -1080,12 +1200,17 @@ def plot_energy_profile(
     mass_flux: bool = False,
     E_circ: u.unyt_quantity | None = None,
 ) -> tuple[tuple[Figure, Axes], tuple[Figure, Axes]]:
-    """Return separate energy and change figures, each with its axes.
+    """Return energy and change figures; specific energies show only changes.
 
     Changes are signed differences from the first upstream sample; only the
     logarithmic energy plot distinguishes positive and negative energies.
     With E_circ = GM/(4 r_p), changes use circularization units on the left
     and physical units on a linked right axis.
+    Specific-energy changes also show Phi + (vx²+vy²)/2 and vz²/2,
+    retaining their orbital sum. Combine the cancelling potential and in-plane
+    kinetic terms before differencing and setting axis limits.
+    Bernoulli includes the orbital sum only once.
+    SHOW_ABSOLUTE_ENERGY restores the separate logarithmic energy figure.
     """
     # Express all energy components and cumulative heating in the plot units.
     time_limits = streamline["t"][[0, -1]]
@@ -1163,6 +1288,26 @@ def plot_energy_profile(
             marker=marker,
             markersize=3,
         )
+    # Resolve the orbital change without changing the absolute-energy plot.
+    if energy_unit == "erg/g":
+        for component, label, color_index in [
+            (
+                profiles["potential"] + profiles["kinetic_xy"],
+                r"\Phi_\mathrm{PW}+|v_{xy}|^2/2",
+                2,
+            ),
+            (profiles["kinetic_z"], r"|v_z|^2/2", 9),
+        ]:
+            component = component.in_units(energy_unit)
+            change_ax.plot(
+                time_plot,
+                (component - component[0]) / change_scale,
+                color=profile_colors[color_index],
+                linestyle="--",
+                label=rf"${label}$",
+                marker=marker,
+                markersize=3,
+            )
     # Sum the signed energy and pressure-work terms to form B or rho B.
     bernoulli = (
         energy["orbital"]
@@ -1209,7 +1354,7 @@ def plot_energy_profile(
     # Leave space below the energy curves for the legend.
     energy_ax.set_ylim(bottom=energy_ax.get_ylim()[0] / 10)
     energy_ax.legend(loc="lower right", ncols=2, fontsize=10)
-    change_ax.legend(loc="upper right", ncols=2, fontsize=10)
+    change_ax.legend(loc="upper right", ncols=2, fontsize=9)
     energy_ax.set_ylabel(rf"{ylabel} $[{unit_label}]$")
     change_ax.set_ylabel(rf"{ylabel} change $[{unit_label}]$")
     if E_circ is not None:
@@ -1230,6 +1375,8 @@ def plot_energy_profile(
     # Show energy gains and losses on a symmetric scale.
     change_limit = max(abs(limit) for limit in change_ax.get_ylim())
     change_ax.set_ylim(-change_limit, change_limit)
+    if energy_unit == "erg/g" and not SHOW_ABSOLUTE_ENERGY:
+        plt.close(energy_fig)
     plt.show()
     plt.close(energy_fig)
     plt.close(change_fig)
@@ -1257,7 +1404,7 @@ def plot_slice_specific_energy(
     slices: dict[str, u.unyt_array | dict[str, u.unyt_array]],
     E_circ: u.unyt_quantity | None = None,
 ) -> tuple[tuple[Figure, Axes], tuple[Figure, Axes]]:
-    """Fixed initial-mass mean of specific energies along the advected cohort."""
+    """Distinct-cell mass means of specific energies along the advected cohort."""
     return plot_energy_profile(
         streamline,
         streamline["t"],
@@ -1280,6 +1427,89 @@ def plot_slice_energy_density(
         slices["Ediss_density"],
         "erg/cm**3",
     )
+
+
+def plot_flow_profiles(
+    streamline: dict[str, u.unyt_array | NDArray[np.intp]],
+    fields: dict[str, u.unyt_array],
+    slices: dict[str, u.unyt_array | dict[str, u.unyt_array]] | None = None,
+) -> tuple[Figure, NDArray, Axes]:
+    """Five linear panels: pressure, density, temperature, velocity, and entropy.
+
+    Solid curves sample the central path's visited native cells. Dashed curves
+    show sum(rho V q)/sum(rho V) over distinct nearest cells in the slice at
+    each common tracing time. Average cell temperatures and speed magnitudes
+    directly; the vertical curve is mean(abs(vz)), not abs(mean(vz)). Entropy
+    uses the native gas tracer, without adding radiation entropy. Omit slices
+    to plot only the single streamline.
+    """
+    single = sample_flow_fields(fields, streamline["indices"])
+    single["entropy"] = fields["entropy"][streamline["indices"]]
+    if slices is not None:
+        mass_mean = {**slices["flow"], "entropy": slices["entropy"]}
+    fig, axes = plt.subplots(
+        5, 1, figsize=FLOW_PROFILE_FIGSIZE, sharex=True, constrained_layout=True
+    )
+    pressure_ax, density_ax, temperature_ax, velocity_ax, entropy_ax = axes
+    vertical_ax = velocity_ax.twinx()
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+
+    for name, ax, symbol, unit, color in [
+        ("gas_pressure", pressure_ax, r"P_\mathrm{gas}", "erg/cm**3", colors[0]),
+        ("radiation_pressure", pressure_ax, r"P_\mathrm{rad}", "erg/cm**3", colors[1]),
+        ("density", density_ax, r"\rho", "g/cm**3", colors[0]),
+        ("gas_temperature", temperature_ax, r"T_\mathrm{gas}", "K", colors[0]),
+        ("radiation_temperature", temperature_ax, r"T_\mathrm{rad}", "K", colors[1]),
+        ("in_plane_velocity", velocity_ax, r"|v_{xy}|", "km/s", colors[0]),
+        ("vertical_velocity", vertical_ax, r"|v_z|", "km/s", colors[1]),
+        ("entropy", entropy_ax, "s", "erg/(g*K)", colors[0]),
+    ]:
+        cell_values = single[name]
+        if name != "gas_temperature":  # The native gas temperature is already K.
+            cell_values = cell_values.in_units(unit)
+        ax.plot(
+            streamline["time"],
+            cell_values,
+            color=color,
+            lw=1,
+            alpha=0.7,
+            label=rf"${symbol}$, cell",
+        )
+        if slices is not None:
+            mean_values = mass_mean[name]
+            if name != "gas_temperature":
+                mean_values = mean_values.in_units(unit)
+            ax.plot(
+                streamline["t"],
+                mean_values,
+                color=color,
+                ls="--",
+                lw=1.7,
+                label=rf"${symbol}$, mass mean",
+            )
+
+    pressure_ax.set_ylabel(r"Pressure $[\mathrm{erg\,cm^{-3}}]$")
+    density_ax.set_ylabel(r"$\rho\ [\mathrm{g\,cm^{-3}}]$")
+    temperature_ax.set_ylabel(r"Temperature $[\mathrm{K}]$")
+    velocity_ax.set_ylabel(r"$|v_{xy}|\ [\mathrm{km\,s^{-1}}]$", color=colors[0])
+    vertical_ax.set_ylabel(r"$|v_z|\ [\mathrm{km\,s^{-1}}]$", color=colors[1])
+    entropy_ax.set_ylabel("Specific entropy\n" + r"$[\mathrm{erg\,g^{-1}\,K^{-1}}]$")
+    entropy_ax.set_xlabel(r"$t\ [\mathrm{s}]$")
+    velocity_ax.tick_params(axis="y", right=False, labelcolor=colors[0])
+    vertical_ax.tick_params(axis="y", left=False, labelcolor=colors[1])
+    vertical_ax.grid(False)
+    for ax in (*axes, vertical_ax):
+        ax.set(xscale="linear", yscale="linear", xlim=streamline["t"][[0, -1]])
+    for ax in (pressure_ax, density_ax, temperature_ax, entropy_ax):
+        ax.legend(ncols=2, fontsize=9)
+    handles, labels = velocity_ax.get_legend_handles_labels()
+    vertical_handles, vertical_labels = vertical_ax.get_legend_handles_labels()
+    velocity_ax.legend(
+        handles + vertical_handles, labels + vertical_labels, ncols=2, fontsize=9
+    )
+    add_distance_axis(pressure_ax, streamline)
+    fig.align_ylabels(axes)
+    return fig, axes, vertical_ax
 
 
 def plot_slice_mass_and_flux(
