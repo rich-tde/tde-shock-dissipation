@@ -201,4 +201,7 @@ reports
 works/scratch.ipynb
 .*
 *.png
+*.pdf
+*.npz
+*.npy
 !.gitignore
