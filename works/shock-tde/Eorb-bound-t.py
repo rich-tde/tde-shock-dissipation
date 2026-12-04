@@ -6,7 +6,7 @@ RICH's softening radius ``dev.tde.softening_radius`` (0.5 r_p for 1e6, 0.6 r_p o
 for ss24 this is the definition of ``SS24-circularization-t.py``). Cells with
 ``epsilon < 0`` are summed: ``EORB_BOUND = sum(epsilon*m)``, ``MBOUND = sum(m)``.
 Star-frame snapshots (``dev.tde.needs_frame_switch``) are skipped; all lie before 0.1 t_fb.
-Extracted NPY snapshot folders (``dev.datapaths.NPY_RUNS``) are read through ``dev.positions_and_time``.
+Extracted NPY snapshot folders (``dev.io.NPY_RUNS``) are read through ``dev.io.positions_and_time``.
 
 Output
 ------
@@ -25,8 +25,7 @@ import os
 import numpy as np
 import typer
 import unyt as u
-from dev.datapaths import DATAPATHS, snapshot_number
-from dev.helpers import positions_and_time
+from dev.io import positions_and_time, snapshot_number, snapshot_paths
 from dev.tde import needs_frame_switch, softening_radius, tde_basics
 from loguru import logger
 
@@ -66,7 +65,7 @@ def bound_energy_and_mass(snap, m_bh, softening):
 
 
 def main(
-    run: str = typer.Option(..., help="Run key in dev.datapaths, e.g. 1e4, 1e6, ss24."),
+    run: str = typer.Option(..., help="Run key in dev.io, e.g. 1e4, 1e6, ss24."),
 ):
     tde = tde_basics(run)
     softening = softening_radius(run)
@@ -75,7 +74,7 @@ def main(
 
     rows = list(np.loadtxt(output, ndmin=2)) if os.path.exists(output) else []
     done = {int(row[0]) for row in rows}
-    for path in DATAPATHS(run):
+    for path in snapshot_paths(run):
         number = snapshot_number(path)
         if number in done or needs_frame_switch(run, path):
             continue

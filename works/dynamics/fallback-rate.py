@@ -9,7 +9,7 @@ stored simulation Box, extend the flux by zero rather than extrapolating cells.
 
 Input files
 -----------
-``dev.DATAPATHS(run)``
+``dev.io.snapshot_paths(run)``
     All snapshots from the current cooling runs; modes 1/2/3 select 1e4/1e5/1e6.
     Prefer ``snap_full_N.h5`` when both names exist. Full snapshots are in the
     BH frame; plain ``snap_N.h5`` use a translating frame in all three runs.
@@ -73,8 +73,8 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import typer
-from dev.datapaths import DATADIRS, TDE_PARAMETERS
-from dev.tde import star_frame_offset, tde_basics
+from dev.io import DATADIRS
+from dev.tde import TDE_PARAMETERS, star_frame_offset, tde_basics
 
 import dev
 import richio
@@ -135,7 +135,7 @@ def main(
                 )
         rows = {int(row[0]): row.tolist() for row in np.loadtxt(output, ndmin=2)}
 
-    paths = dev.DATAPATHS(run)[part::parts]
+    paths = dev.io.snapshot_paths(run)[part::parts]
     if parts > 1:
         numbers = {
             int(os.path.splitext(os.path.basename(path))[0].rsplit("_", 1)[1])

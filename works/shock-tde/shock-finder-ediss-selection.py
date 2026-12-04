@@ -10,7 +10,7 @@ or make figures. Indices always refer to the original snapshot cell order.
 Input files
 -----------
 Raw ``snap_full_N.h5`` or ``snap_N.h5`` files resolved by
-``dev.datapaths.DATAPATHS`` and ``SNAPSHOT_TFB``. Exact directories/restart
+``dev.io.snapshot_paths`` and ``snapshot_at``. Exact directories/restart
 exclusions are in ``dev/dev/datapaths.py``; ``--list-only`` prints paths.
 ``richio.load`` supplies positions, density, pressure, velocity divergence,
 and thermodynamic gradients required by ``richio.shockfinder``.
@@ -120,7 +120,7 @@ os.environ.setdefault(
 
 import numpy as np
 import typer
-from dev.datapaths import DATAPATHS, SNAPSHOT_TFB, snapshot_number
+from dev.io import snapshot_at, snapshot_number, snapshot_paths
 from dev.tde import tde_basics
 from loguru import logger
 
@@ -154,7 +154,7 @@ def selection(
     for run in runs:
         requested_tfbs = REQUESTED_TFBS[run] if use_defaults else (tfbs or [])
         for requested_tfb in requested_tfbs:
-            path = SNAPSHOT_TFB(run, requested_tfb)
+            path = snapshot_at(run, requested_tfb)
             snapnum = snapshot_number(path)
             selected.append(
                 {
@@ -165,7 +165,7 @@ def selection(
                     "path": path,
                 }
             )
-        paths = DATAPATHS(run)
+        paths = snapshot_paths(run)
         snapnums = [snapshot_number(path) for path in paths]
         available = dict(zip(snapnums, paths))
         for number in snapshots or []:

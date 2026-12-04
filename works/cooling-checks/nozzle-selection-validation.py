@@ -9,7 +9,7 @@ alone do not identify a physical shock uniquely.
 
 Input files
 -----------
-``--mode 1/2/3`` selects ``1e4/1e5/1e6``. ``dev.datapaths.DATAPATHS`` supplies
+``--mode 1/2/3`` selects ``1e4/1e5/1e6``. ``dev.io.snapshot_paths`` supplies
 RICH ``snap_full_<n>.h5`` or ``snap_<n>.h5`` paths with restart exclusions;
 ``richio`` must provide time, X/Y/Z, rho and dissipation. The default epochs
 ``t/t_fb`` are 0.5, 1, 1.5, 2 for ``1e4``; 0.3, 0.5 for ``1e5``; and 1, 1.2,
@@ -203,14 +203,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import typer
 import unyt as u
-from dev.datapaths import TDE_PARAMETERS
-from dev.tde import bh_frame_positions, tde_basics
+from dev.tde import TDE_PARAMETERS, bh_frame_positions, tde_basics
 from loguru import logger
 from richio.plots import scalar_map
 from scipy import ndimage
 
 import richio
-from dev import DATAPATHS, SNAPSHOT_TFB
+from dev.io import snapshot_at, snapshot_paths
 
 OUTPUT_ROOT = (
     "/home/hey4/rich_tde/data/processed/CoolingChecks/"
@@ -254,11 +253,11 @@ def selected_snapshots(run: str) -> list[tuple[int, str, bool]]:
     """Return the current NozzleZoomSlices epochs plus the last snapshot."""
 
     selected = [
-        (dev.datapaths.snapshot_number(path), path, False)
-        for path in SNAPSHOT_TFB(run, REQUESTED_TFBS[run])
+        (dev.io.snapshot_number(path), path, False)
+        for path in snapshot_at(run, REQUESTED_TFBS[run])
     ]
-    paths = DATAPATHS(run)
-    selected.append((dev.datapaths.snapshot_number(paths[-1]), paths[-1], True))
+    paths = snapshot_paths(run)
+    selected.append((dev.io.snapshot_number(paths[-1]), paths[-1], True))
 
     deduplicated = {}
     for snapnum, path, is_last in selected:
@@ -780,8 +779,8 @@ def main(
     """Compare percentile-selected columns; write NPZ maps, PNGs and selection CSVs."""
     config = RUNS[mode]
     if snapshot_number:
-        paths = DATAPATHS(config.run)
-        numbers = [dev.datapaths.snapshot_number(path) for path in paths]
+        paths = snapshot_paths(config.run)
+        numbers = [dev.io.snapshot_number(path) for path in paths]
         selected = [
             (number, paths[numbers.index(number)], number == numbers[-1])
             for number in dict.fromkeys(snapshot_number)

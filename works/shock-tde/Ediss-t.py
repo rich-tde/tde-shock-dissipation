@@ -11,7 +11,7 @@ physical shock.
 Input files
 -----------
 ``snap_full_<n>.h5`` and ``snap_<n>.h5``
-    Read with ``richio.load`` from ``dev.datapaths.DATADIRS``. Modes 1/2/3
+    Read with ``richio.load`` from ``dev.io.DATADIRS``. Modes 1/2/3
     select the ``1e4`` NewSnellius, ``1e5`` YujieSnellius and ``1e6``
     ``R0.47M0.5BH1e+06beta1S50n1.5ComptonMG`` runs, respectively, under
     ``/data1/projects/pi-rossiem/TDE_data``. All three use M=0.5, R=0.47.
@@ -133,7 +133,7 @@ os.environ.setdefault(
     ),
 )
 
-from dev.datapaths import DATADIRS, snapshot_number
+from dev.io import DATADIRS, snapshot_number
 from dev.tde import bh_frame_positions, tde_basics
 
 import dev
@@ -326,7 +326,7 @@ def main(
             remaining[number] -= 1
             continue
         snap = richio.load(path)
-        time = dev.snapshot_time(snap)
+        time = dev.io.snapshot_time(snap)
         tfb = time / tde.t_fb
         r_a = tde.r_p if time < 0 else tde.r_a * tfb ** (2 / 3)
         x, y, z = bh_frame_positions(snap, run, path)

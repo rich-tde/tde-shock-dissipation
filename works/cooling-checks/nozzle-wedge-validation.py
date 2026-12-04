@@ -175,8 +175,7 @@ import dev  # noqa: F401  # isort: skip  # Configure plotting style before impor
 import matplotlib.pyplot as plt
 import numpy as np
 import typer
-from dev.datapaths import TDE_PARAMETERS
-from dev.tde import bh_frame_positions
+from dev.tde import TDE_PARAMETERS, bh_frame_positions
 from loguru import logger
 from richio.plots import scalar_map
 

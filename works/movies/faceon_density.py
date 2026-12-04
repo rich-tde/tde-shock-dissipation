@@ -14,8 +14,8 @@ Input files
 ``--mode 1|2|3``
     Selects the ``1e4``, ``1e5`` or ``1e6`` solar-mass run. The HDF5 files/NPY
     snapshot directories and restart exclusions come from
-    ``dev.datapaths.DATAPATHS``; stellar parameters and snapshot times come from
-    ``TDE_PARAMETERS`` and ``SNAPSHOT_TIMES``. Required fields are position,
+    ``dev.io.snapshot_paths``; stellar parameters and snapshot times come from
+    ``TDE_PARAMETERS`` and ``snapshot_times``. Required fields are position,
     time and ``density`` or ``dissipation``. Early density frames also require
     the ``tracers/Star`` tracer and snapshot box to suppress ambient gas.
 
@@ -26,10 +26,10 @@ Output files
     Dissipation instead writes ``<quality>/<run>/dissipation/`` with basename
     ``faceon_dissipation_<run>.mp4``. Each decoded frame is a ``uint8`` RGB
     array of shape ``(H, W, 3)``: row, column, then red/green/blue channels
-    (0--255). Frames follow ``DATAPATHS`` order and are held in proportion to
+    (0--255). Frames follow ``snapshot_paths`` order and are held in proportion to
     physical snapshot intervals. The nominal run rates are 8/16/24 fps.
 ``frames/frame_<index:05d>.png`` beside the movie
-    Annotated colour images, with zero-based ``DATAPATHS`` index in the name.
+    Annotated colour images, with zero-based ``snapshot_paths`` index in the name.
     Preview frames are 1220 by 720 pixels (width by height), production frames
     2440 by 1434. ``PIL.Image.convert("RGBA")`` loads a ``uint8`` array of shape
     ``(H, W, 4)`` with alpha in channel 3. Axes are image pixels; the colourbar
@@ -97,8 +97,8 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 import richio.render as richrender
 import unyt as u
-from dev.datapaths import DATAPATHS, SNAPSHOT_TIMES, TDE_PARAMETERS, snapshot_number
-from dev.tde import bh_frame_positions, tde_basics
+from dev.io import snapshot_number, snapshot_paths, snapshot_times
+from dev.tde import TDE_PARAMETERS, bh_frame_positions, tde_basics
 
 import richio
 
@@ -473,7 +473,7 @@ def main(argv=None) -> int:
     quality = QUALITIES[args.quality]
     field = FIELDS[args.field]
     vmax = field.vmax if args.vmax is None else args.vmax
-    paths = DATAPATHS(config.run)
+    paths = snapshot_paths(config.run)
     snapnums = [snapshot_number(path) for path in paths]
     output_dir = os.path.join(os.path.normpath(args.output_root), quality.name, config.run)
     field_dir = (
@@ -542,7 +542,7 @@ def main(argv=None) -> int:
         )
     if not args.no_encode and complete_run:
         movie = os.path.join(field_dir, f"faceon_{field.name}_{config.run}.mp4")
-        durations = frame_durations(SNAPSHOT_TIMES(config.run), config.fps)
+        durations = frame_durations(snapshot_times(config.run), config.fps)
         richrender.encode_movie(
             frames_dir, len(paths), movie, config.fps, durations=durations
         )

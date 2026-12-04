@@ -15,7 +15,7 @@ Input files
     A ``(N, 7)`` text table: columns 0/1/2 are snapshot/time/time divided by
     fallback time; 3/4/5/6 are pericenter/outgoing/incoming/outer powers in
     code units. Nozzle-split tables have a different schema and are rejected.
-``dev.datapaths.DATAPATHS(<run>)`` snapshot HDF5 files
+``dev.io.snapshot_paths(<run>)`` snapshot HDF5 files
     Modes 1 and 2 load early/late snapshots 11/56 (1e4) and 38/153 (1e5).
     Requires positions, velocities, density, volume and time for bound energy
     and mass. Run paths/parameters come from ``dev/datapaths.py`` in the
@@ -147,7 +147,7 @@ os.environ.setdefault(
 )
 
 import dev.tde
-from dev.datapaths import DATAPATHS, snapshot_number
+from dev.io import snapshot_number, snapshot_paths
 
 import richio
 
@@ -209,7 +209,7 @@ def mode_settings(mode):
 
 
 def snapshot_path(run, snapnum):
-    paths = DATAPATHS(run)
+    paths = snapshot_paths(run)
     snapnums = [snapshot_number(path) for path in paths]
     matches = [path for number, path in zip(snapnums, paths) if number == snapnum]
     if len(matches) != 1:
@@ -388,7 +388,7 @@ def load_ediss(cfg, ediss_dir=EDISS_DIR):
 
     # Ediss-t-1e6 contains six restart-overlap rows.  Its directory order puts
     # TEMPTDE4_new after TEMPTDE4, so retaining the last occurrence selects the
-    # high-resolution restart consistently with dev.datapaths.DATAPATHS.
+    # high-resolution restart consistently with dev.io.snapshot_paths.
     last_index = {}
     for index, snapnum in enumerate(snapnums):
         last_index[snapnum] = index

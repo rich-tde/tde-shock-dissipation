@@ -9,8 +9,7 @@ import unyt as u
 from scipy.integrate import solve_ivp
 
 import richio
-from dev.datapaths import SNAPSHOT_TFB, TDE_PARAMETERS
-from dev.helpers import TDEBasics, positions_and_time, snapshot_time
+from dev.io import positions_and_time, snapshot_at, snapshot_time
 
 CODE_LENGTH = richio.units.lscale
 CODE_TIME = richio.units.tscale
@@ -19,6 +18,49 @@ FALLBACK_DIR = os.path.normpath(
         os.path.dirname(__file__), "..", "..", "data", "processed", "FallbackRate"
     )
 )
+
+
+# Mbh, Mstar, and Rstar in code units.
+TDE_PARAMETERS = {
+    "1e4": (1e4, 0.5, 0.47),
+    "1e4midres": (1e4, 0.5, 0.47),
+    "1e4lowres": (1e4, 0.5, 0.47),
+    "1e4streamhires": (1e4, 0.5, 0.47),
+    "1e4streamhires2": (1e4, 0.5, 0.47),
+    "1e5": (1e5, 0.5, 0.47),
+    "1e6": (1e6, 0.5, 0.47),
+    "ss24": (1e6, 1.0, 1.0),
+}
+
+
+class TDEBasics:
+    """Frequently used scales for a tidal disruption event.
+
+    Parameters are unyt masses/radii and the dimensionless penetration
+    factor ``beta``.  The calculated quantities are available as attributes::
+
+        tde = TDEBasics(Mbh, Mstar, Rstar, beta=1)
+        tde.r_p
+        tde.r_a
+        tde.t_fb
+    """
+
+    def __init__(self, Mbh, Mstar, Rstar, beta=1):
+        self.Mbh = Mbh
+        self.Mstar = Mstar
+        self.Rstar = Rstar
+        self.beta = beta
+
+        self.r_t = Rstar * (Mbh / Mstar) ** (1 / 3)
+        self.r_p = self.r_t / beta
+        self.r_a = Rstar * (Mbh / Mstar) ** (2 / 3)
+        self.energy_spread = Mbh * u.G * Rstar / self.r_t**2
+        self.circularization_energy = Mbh * u.G / (4 * self.r_p)
+        self.t_fb = self.orbital_period(-self.energy_spread)
+
+    def orbital_period(self, energy):
+        """Kepler period of a bound orbit with specific orbital ``energy``."""
+        return 2 * np.pi * self.Mbh * u.G / (-2 * energy) ** 1.5
 
 
 def tde_basics(run):
@@ -201,7 +243,7 @@ def ballistic_fallback(run, tfb=0.15):
     """Ballistic fallback rate ``(t/t_fb, Mdot_fb)`` of the stellar debris at ``tfb``, cached after the first call."""
     path = os.path.join(FALLBACK_DIR, f"energy-{run}-t{tfb:g}.txt")
     if not os.path.exists(path):
-        snapshot = SNAPSHOT_TFB(run, tfb)
+        snapshot = snapshot_at(run, tfb)
         np.savetxt(
             path,
             np.column_stack(_debris_fallback(run, snapshot)),

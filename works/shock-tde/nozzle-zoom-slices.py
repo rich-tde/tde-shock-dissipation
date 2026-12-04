@@ -11,7 +11,7 @@ only positions, not velocities, receive the frame correction in this tool.
 Input files
 -----------
 Raw ``snap_full_N.h5`` or ``snap_N.h5`` snapshots resolved by
-``dev.datapaths.DATAPATHS`` and ``SNAPSHOT_TFB``. The catalogue and restart
+``dev.io.snapshot_paths`` and ``snapshot_at``. The catalogue and restart
 rules are in ``dev/dev/datapaths.py``; ``--list-only`` prints exact paths.
 Required fields are positions, volume, density, gas pressure, temperature,
 volumetric dissipation, x/y velocity and time, read through ``richio.load``.
@@ -111,12 +111,12 @@ import dev
 import matplotlib.pyplot as plt
 import numpy as np
 import typer
-from dev.datapaths import snapshot_number
+from dev.io import snapshot_number
 from dev.tde import bh_frame_positions, tde_basics
 from richio.plots import scalar_map
 
 import richio
-from dev import DATAPATHS, SNAPSHOT_TFB
+from dev.io import snapshot_at, snapshot_paths
 
 REPO = "/home/hey4/rich_tde"
 OUTPUT_ROOT = os.path.join(REPO, "data/processed/NozzleZoomSlices")
@@ -185,13 +185,13 @@ def selected_snapshots(
     include_last: bool = False,
 ) -> list[tuple[int, str, bool]]:
     """Resolve explicit snapshots/times, or the established samples plus last."""
-    paths = DATAPATHS(run)
+    paths = snapshot_paths(run)
     snapnums = [snapshot_number(path) for path in paths]
     available = dict(zip(snapnums, paths))
     use_defaults = not snapshots and not tfbs and not include_last
     requested = REQUESTED_TFBS[run] if use_defaults else (tfbs or [])
     selected = [
-        (snapshot_number(path), path, False) for path in SNAPSHOT_TFB(run, requested)
+        (snapshot_number(path), path, False) for path in snapshot_at(run, requested)
     ]
     selected.extend((number, available[number], False) for number in snapshots or [])
     if use_defaults or include_last:
@@ -235,7 +235,7 @@ def cache_snapshot(
     workers: int,
 ) -> None:
     snap = richio.load(str(path))
-    time = dev.helpers.snapshot_time(snap)
+    time = dev.io.snapshot_time(snap)
     x, y, z = bh_frame_positions(snap, config.run, path)
 
     tde = tde_basics(config.run)

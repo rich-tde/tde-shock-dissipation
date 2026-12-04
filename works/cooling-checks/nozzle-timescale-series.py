@@ -16,7 +16,7 @@ peak direction in ``0.6 <= r/r_p <= 1.75`` (inner radius 0.8 for ``1e6``).
 
 Input files
 -----------
-``--mode 1/2/3`` selects ``1e4/1e5/1e6``. ``dev.datapaths.DATAPATHS`` supplies
+``--mode 1/2/3`` selects ``1e4/1e5/1e6``. ``dev.io.snapshot_paths`` supplies
 ordered ``snap_full_<n>.h5`` or ``snap_<n>.h5`` paths with restart exclusions.
 A worker selects zero-based ``--snapshot-index`` (default 0), or exact
 ``--snapshot-number``. Required ``richio`` fields are time, X/Y/Z, rho, T, vz, sie
@@ -220,7 +220,7 @@ import matplotlib.pyplot as plt
 import nozzle_timescales as VALIDATION
 import numpy as np
 import typer
-from dev.datapaths import DATAPATHS, snapshot_number
+from dev.io import snapshot_number, snapshot_paths
 from loguru import logger
 
 import richio
@@ -298,7 +298,7 @@ def run_worker(
     overwrite: bool,
 ) -> None:
     run = RUN_BY_MODE[mode]
-    paths = DATAPATHS(run)
+    paths = snapshot_paths(run)
     if snapshot_index < 0 or snapshot_index >= len(paths):
         raise typer.BadParameter(
             f"snapshot-index {snapshot_index} outside 0..{len(paths) - 1} for {run}"
@@ -377,7 +377,7 @@ def aggregate(output_root: str, resolution: int, resolution_z: int) -> list[dict
     missing = []
     invalid = []
     for run in RUN_BY_MODE.values():
-        snapnums = [snapshot_number(path) for path in DATAPATHS(run)]
+        snapnums = [snapshot_number(path) for path in snapshot_paths(run)]
         expected_names = {
             os.path.basename(
                 result_path(output_root, run, snapnum, resolution, resolution_z)
@@ -419,7 +419,7 @@ def aggregate(output_root: str, resolution: int, resolution_z: int) -> list[dict
                 rows.append({key: scalar(value) for key, value in row.items()})
     if missing or invalid:
         raise ValueError(f"Missing {len(missing)} and invalid {len(invalid)} results")
-    expected_rows = sum(len(DATAPATHS(run)) for run in RUN_BY_MODE.values()) * len(
+    expected_rows = sum(len(snapshot_paths(run)) for run in RUN_BY_MODE.values()) * len(
         STATISTICS
     )
     if len(rows) != expected_rows:
@@ -554,7 +554,7 @@ def main(
     action: str = typer.Option("worker", help="worker or aggregate"),
     mode: int = typer.Option(1, min=1, max=3, help="Worker run: 1=1e4, 2=1e5, 3=1e6"),
     snapshot_index: int = typer.Option(
-        0, min=0, help="Zero-based index in DATAPATHS order"
+        0, min=0, help="Zero-based index in snapshot_paths order"
     ),
     snapshot_number: int | None = typer.Option(
         None, help="Exact snapshot number, overriding index"
@@ -579,8 +579,8 @@ def main(
     if action == "worker":
         if snapshot_number is not None:
             numbers = [
-                dev.datapaths.snapshot_number(path)
-                for path in DATAPATHS(RUN_BY_MODE[mode])
+                dev.io.snapshot_number(path)
+                for path in snapshot_paths(RUN_BY_MODE[mode])
             ]
             snapshot_index = numbers.index(snapshot_number)
         run_worker(

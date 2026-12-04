@@ -18,11 +18,11 @@ This is a helper module with no CLI and no files produced on import. The two
 entry scripts are ``nozzle-timescale-validation.py`` and
 ``nozzle-timescale-series.py`` in this directory. ``snapshot_path(run, snapnum)``
 resolves an existing ``snap_full_<n>.h5`` or ``snap_<n>.h5`` through
-``dev.datapaths.DATAPATHS``. Required ``richio`` snapshot quantities are time,
+``dev.io.snapshot_paths``. Required ``richio`` snapshot quantities are time,
 X/Y/Z, rho, T, vz, sie and dissipation; opacity comes from ``richio.opacity``.
 ``config_for(run)`` returns a dictionary with ``run`` (str), and ``m_bh``,
 ``m_star``, ``r_star``, ``r_p``, ``t_fb`` (numbers in code mass, length and time
-units), using ``dev.datapaths.TDE_PARAMETERS``.
+units), using ``dev.tde.TDE_PARAMETERS``.
 
 ``load_direction(run, snapnum, root)`` reads
 ``<root>/<run>/directions/direction_snap_<NNNN>.npz`` from
@@ -180,11 +180,10 @@ os.environ.setdefault(
 
 import numpy as np
 import unyt as u
-from dev.datapaths import TDE_PARAMETERS, snapshot_number
-from dev.tde import bh_frame_positions, tde_basics
+from dev.io import snapshot_number, snapshot_paths
+from dev.tde import TDE_PARAMETERS, bh_frame_positions, tde_basics
 
 import richio
-from dev import DATAPATHS
 
 DIRECTION_RADIUS_MIN_RP = {"1e4": 0.6, "1e5": 0.6, "1e6": 0.8}
 APERTURE_RP = 3.0
@@ -230,7 +229,7 @@ def scalar_time(snapshot):
 
 
 def snapshot_path(run, snapnum):
-    paths = DATAPATHS(run)
+    paths = snapshot_paths(run)
     snapnums = [snapshot_number(path) for path in paths]
     return paths[snapnums.index(snapnum)]
 

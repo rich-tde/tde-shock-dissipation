@@ -25,7 +25,7 @@ with repeated ``--case RUN:NNNN`` and ``--resolution``. Required NPZ keys:
 
 Input arrays are loaded with ``np.load``. Create missing caches with
 ``nozzle-zoom-slices.py --mode MODE --snapshot NNNN`` before running this tool.
-Stellar/BH parameters come from ``dev.datapaths.TDE_PARAMETERS``.
+Stellar/BH parameters come from ``dev.tde.TDE_PARAMETERS``.
 
 Output files
 ------------
@@ -101,7 +101,7 @@ import dev  # noqa: F401 -- applies the repository plotting style
 import matplotlib.pyplot as plt
 import numpy as np
 import typer
-from dev.datapaths import TDE_PARAMETERS
+from dev.tde import TDE_PARAMETERS
 from richio.plots import scalar_map
 
 from dev import tde

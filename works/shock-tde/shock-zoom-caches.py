@@ -92,10 +92,9 @@ from dataclasses import dataclass
 import numpy as np
 import typer
 import unyt as u
-from dev.datapaths import TDE_PARAMETERS
 from dev.io import cache_matches, load_npz, save_npz_atomic
-from dev.plotting import positive_log10
-from dev.tde import bh_frame_positions, returning_orbit_window, tde_basics
+from dev.plot import positive_log10
+from dev.tde import TDE_PARAMETERS, bh_frame_positions, returning_orbit_window, tde_basics
 
 import richio
 

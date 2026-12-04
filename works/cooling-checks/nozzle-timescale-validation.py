@@ -18,7 +18,7 @@ question.
 Input files
 -----------
 ``--mode 1/2/3`` selects ``1e4/1e5/1e6`` and default snapshots 108/142/961.
-``--snapshot-number`` overrides the snapshot. ``dev.datapaths.DATAPATHS`` resolves
+``--snapshot-number`` overrides the snapshot. ``dev.io.snapshot_paths`` resolves
 RICH ``snap_full_<n>.h5`` or ``snap_<n>.h5`` files. Required ``richio`` fields are
 time, X/Y/Z, rho, T, vz, sie and dissipation. The second input is
 ``<direction-root>/<run>/directions/direction_snap_<NNNN>.npz`` produced by

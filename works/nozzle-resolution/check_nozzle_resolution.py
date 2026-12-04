@@ -10,7 +10,7 @@ of resolved vertical scale height. R denotes cylindrical radius.
 Input files
 -----------
 The positional run is ``1e4``, ``1e5`` or ``1e6``.
-``dev.datapaths.DATAPATHS`` resolves ``snap_full_<n>.h5`` or ``snap_<n>.h5`` with
+``dev.io.snapshot_paths`` resolves ``snap_full_<n>.h5`` or ``snap_<n>.h5`` with
 restart boundaries. The files must contain ``Time`` (scalar or singleton) and
 1D ``X``, ``Y``, ``Z``, ``Volume``, ``Density`` datasets either at the root or
 inside ``rank<n>`` groups; each rank's arrays have equal native-cell counts.
@@ -135,8 +135,8 @@ os.environ.setdefault(
 
 import h5py
 import numpy as np
-from dev.datapaths import DATAPATHS, TDE_PARAMETERS, _snapshot_times, snapshot_number
-from dev.tde import needs_frame_switch, star_frame_offset, tde_basics
+from dev.io import _snapshot_table, snapshot_number, snapshot_paths
+from dev.tde import TDE_PARAMETERS, needs_frame_switch, star_frame_offset, tde_basics
 
 import richio
 
@@ -319,13 +319,13 @@ def main() -> None:
         snapnum = snapshot_number(args.input_file)
         selected = [(snapnum, args.input_file)]
     elif args.snapshot_number:
-        paths = DATAPATHS(run)
+        paths = snapshot_paths(run)
         snapnums = [snapshot_number(path) for path in paths]
         selected = [
             (n, paths[snapnums.index(n)]) for n in dict.fromkeys(args.snapshot_number)
         ]
     else:
-        snapnums, paths, times = _snapshot_times(run)
+        snapnums, paths, times = _snapshot_table(run)
         times_in_fallback_units = times / fallback_time
         indices = {
             int(np.argmin(np.abs(times_in_fallback_units - target)))

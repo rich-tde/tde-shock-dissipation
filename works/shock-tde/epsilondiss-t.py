@@ -12,7 +12,7 @@ Input files
     Read with ``richio.load``; needs ``X/Y/Z``, ``Density``, ``Volume``,
     ``Dissipation`` and ``Time``. Mode 1 is the ``1e4`` NewSnellius run,
     mode 2 the ``1e5`` YujieSnellius run, mode 3 the ``1e6`` SS24 run.
-    Directory defaults are given below and in ``dev.datapaths.DATADIRS``,
+    Directory defaults are given below and in ``dev.io.DATADIRS``,
     under ``/data1/projects/pi-rossiem/TDE_data``.
 
 Repeat ``--data-dir`` to use relocated copies of the same run. Retain

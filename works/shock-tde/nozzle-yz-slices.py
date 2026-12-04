@@ -13,7 +13,7 @@ Stored velocities retain the snapshot frame; only positions are corrected.
 Input files
 -----------
 Raw ``snap_full_N.h5`` or ``snap_N.h5`` snapshots resolved by
-``dev.datapaths``; ``dev/dev/datapaths.py`` defines directories and restart
+``dev.io``; ``dev/dev/datapaths.py`` defines directories and restart
 rules, and ``--list-only`` prints paths. Required fields are positions,
 volume, time, density, pressure, temperature, dissipation, velocity,
 specific internal energy and specific entropy, read with ``richio.load``.
@@ -149,12 +149,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import typer
 import unyt as u
-from dev.datapaths import snapshot_number
+from dev.io import snapshot_number
 from dev.tde import bh_frame_positions, returning_orbit_window, tde_basics
 from richio.plots import scalar_map
 
 import richio
-from dev import DATAPATHS, SNAPSHOT_TFB
+from dev.io import snapshot_at, snapshot_paths
 
 REPO = "/home/hey4/rich_tde"
 OUTPUT_ROOT = os.path.join(REPO, "data/processed/NozzleYZSlices")
@@ -252,13 +252,13 @@ def selected_snapshots(
     include_last: bool = False,
 ) -> list[tuple[int, str, bool]]:
     """Resolve explicit snapshots/times, or the established samples plus last."""
-    paths = DATAPATHS(run)
+    paths = snapshot_paths(run)
     snapnums = [snapshot_number(path) for path in paths]
     available = dict(zip(snapnums, paths))
     use_defaults = not snapshots and not tfbs and not include_last
     requested = REQUESTED_TFBS[run] if use_defaults else (tfbs or [])
     selected = [
-        (snapshot_number(path), path, False) for path in SNAPSHOT_TFB(run, requested)
+        (snapshot_number(path), path, False) for path in snapshot_at(run, requested)
     ]
     selected.extend((number, available[number], False) for number in snapshots or [])
     if use_defaults or include_last:
@@ -311,7 +311,7 @@ def cache_orbit_snapshot(
 ) -> None:
     """Cache a vertical slice whose midline follows the returning PW orbit."""
     snap = richio.load(str(path))
-    time = dev.helpers.snapshot_time(snap)
+    time = dev.io.snapshot_time(snap)
     time_tfb = float(time / config.t_fb)
     x, y, z = bh_frame_positions(snap, config.run, path)
 
@@ -461,7 +461,7 @@ def cache_snapshot(
     box_scale: float = 1.0,
 ) -> None:
     snap = richio.load(str(path))
-    time = dev.helpers.snapshot_time(snap)
+    time = dev.io.snapshot_time(snap)
     x, y, z = bh_frame_positions(snap, config.run, path)
 
     r_sun = richio.units.lscale

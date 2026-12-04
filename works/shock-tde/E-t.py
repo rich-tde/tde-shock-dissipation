@@ -276,7 +276,7 @@ def main(
                 continue
 
             snap = richio.load(snap_file)
-            t = dev.snapshot_time(snap)
+            t = dev.io.snapshot_time(snap)
             tfb = t / tde.t_fb
             x, y, z = dev.tde.bh_frame_positions(snap, run, snap_file)
             velocity_x, velocity_y, velocity_z = dev.tde.bh_frame_velocities(

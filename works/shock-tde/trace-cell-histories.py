@@ -25,7 +25,7 @@ Subcommands
 A sample is valid when density, temperature, pressure and internal energy are
 finite and positive, dissipation is finite, ``Star >= --min-star`` (0.99),
 ``|WasRemoved| <= --max-was-removed`` (1e-3) and ``T < --max-temperature`` (1e9 K).
-Snapshots come from ``dev.DATAPATHS(run)``; ``--start/--stop-snapshot`` are inclusive.
+Snapshots come from ``dev.io.snapshot_paths(run)``; ``--start/--stop-snapshot`` are inclusive.
 
 Outputs
 -------
@@ -262,11 +262,11 @@ class Catalogue:
 
 
 def make_catalogue(args):
-    from dev.datapaths import DATAPATHS, snapshot_number
+    from dev.io import snapshot_number, snapshot_paths
 
     paths = [
         path
-        for path in DATAPATHS(args.run)
+        for path in snapshot_paths(args.run)
         if args.start_snapshot <= snapshot_number(path) <= args.stop_snapshot
     ][:: args.snapshot_step]
     if not paths:
@@ -981,12 +981,12 @@ def write_nozzle_catalogue(output_dir, rows, metadata):
 
 def nozzle_candidates(archive, args, tfb, r_p):
     """Catalogue rows of long census intervals with enough late samples near the nozzle."""
-    from dev.datapaths import DATAPATHS, snapshot_number
+    from dev.io import snapshot_number, snapshot_paths
     from dev.tde import needs_frame_switch
 
     star_frame = {
         snapshot_number(path)
-        for path in DATAPATHS(args.run)
+        for path in snapshot_paths(args.run)
         if needs_frame_switch(args.run, path)
     }
     times = archive["time_code"][:]

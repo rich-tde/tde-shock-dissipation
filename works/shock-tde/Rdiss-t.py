@@ -15,7 +15,7 @@ Input files
     mode 2 the ``1e5`` YujieSnellius run, mode 3 the ``1e6`` run under
     ``/data1/projects/pi-rossiem/TDE_data/SS24_diag/`` (``TEMPTDE``,
     ``TEMPTDE4``, ``TEMPTDE4_new``). Exact paths are the mode defaults below
-    and also in ``dev.datapaths.DATADIRS``.
+    and also in ``dev.io.DATADIRS``.
 
 Repeat ``--data-dir`` for relocated copies with the same directory and
 snapshot naming, which determine BH-frame corrections. ``TEMPTDE4`` >=820

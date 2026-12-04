@@ -74,7 +74,7 @@ print(
 )
 
 # %%
-for filepath in dev.SNAPSHOT_TFB(RUN, [0.7, 1.0]):
+for filepath in dev.io.snapshot_at(RUN, [0.7, 1.0]):
     snapnum = int(os.path.splitext(os.path.basename(filepath))[0].rsplit("_", 1)[1])
     snap = richio.load(filepath)
     time_in_tfb = np.asarray((snap.time / t_fb).to_value("dimensionless")).item()
@@ -127,7 +127,7 @@ cooling.STEAMLINE_INT_RANGE = 900 * u.s  # Stream line integral from - this to +
 r_p = RSTAR * (MBH / MSTAR) ** (1 / 3)
 E_circ = u.G * MBH / (4 * r_p)
 
-t_fb = dev.TDEBasics(MBH, MSTAR, RSTAR).t_fb
+t_fb = dev.tde.TDEBasics(MBH, MSTAR, RSTAR).t_fb
 print(
     "Run:",
     RUN,
@@ -135,7 +135,7 @@ print(
     t_fb.in_units("day"),
 )
 
-for filepath in dev.SNAPSHOT_TFB(RUN, [0.7, 1.0, 1.5, 2.2]):
+for filepath in dev.io.snapshot_at(RUN, [0.7, 1.0, 1.5, 2.2]):
     snapnum = int(os.path.splitext(os.path.basename(filepath))[0].rsplit("_", 1)[1])
     snap = richio.load(filepath)
     time_in_tfb = np.asarray((snap.time / t_fb).to_value("dimensionless")).item()
@@ -181,7 +181,7 @@ slice_density_fractions = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
 
 r_p = RSTAR * (MBH / MSTAR) ** (1 / 3)
 E_circ = u.G * MBH / (4 * r_p)
-t_fb = dev.TDEBasics(MBH, MSTAR, RSTAR).t_fb
+t_fb = dev.tde.TDEBasics(MBH, MSTAR, RSTAR).t_fb
 print("Run:", RUN, "\nFallback time:", t_fb.in_units("day"))
 
 
@@ -205,7 +205,7 @@ def get_max_density_cell(
     return seed_cell
 
 
-for k, (requested_tfb, filepath) in enumerate(zip(TFBS, dev.SNAPSHOT_TFB(RUN, TFBS))):
+for k, (requested_tfb, filepath) in enumerate(zip(TFBS, dev.io.snapshot_at(RUN, TFBS))):
     cooling.SLICE_DENSITY_FRACTION = slice_density_fractions[k]
 
     snapnum = int(os.path.splitext(os.path.basename(filepath))[0].rsplit("_", 1)[1])

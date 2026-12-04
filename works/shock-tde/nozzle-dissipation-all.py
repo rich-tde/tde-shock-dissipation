@@ -12,7 +12,7 @@ these ratios alone measures radiative energy loss.
 
 Input files
 -----------
-Raw snapshot HDF5 files selected by ``dev.datapaths.DATAPATHS`` for mode
+Raw snapshot HDF5 files selected by ``dev.io.snapshot_paths`` for mode
 ``1=1e4``, ``2=1e5``, ``3=1e6`` solar-mass BH runs. Exact directories and
 restart exclusions are in ``dev/dev/datapaths.py``. ``--snapshot-index`` is
 a zero-based position in the catalogue, not a snapshot number. Alternatively,
@@ -140,7 +140,7 @@ os.environ.setdefault(
     ),
 )
 
-from dev.datapaths import DATAPATHS, snapshot_number
+from dev.io import snapshot_number, snapshot_paths
 from dev.tde import (
     bh_frame_positions,
     bh_frame_velocities,
@@ -409,7 +409,7 @@ def main(
             )
         snapnums, paths = [int(match.group(1))], [os.path.realpath(snapshot_file)]
     else:
-        paths = DATAPATHS(run)
+        paths = snapshot_paths(run)
         snapnums = [snapshot_number(path) for path in paths]
     items = list(zip(snapnums, paths))
     if snapshot_index is not None:
