@@ -60,7 +60,9 @@ NXY, NZ = 256, 512
 Z_HALF_WIDTH_RP = 10
 DZ_MIDPLANE = 0.1  # RICH code-length units; target spacing next to z=0.
 STEAMLINE_INT_RANGE = 700 * u.s  # Stream line integral from - this to + this
-SEED_MIN_RADIUS_RP = 0.7  # For the max density seed, exclude cells closer than this * r_p
+SEED_MIN_RADIUS_RP = (
+    0.7  # For the max density seed, exclude cells closer than this * r_p
+)
 
 # Common elapsed-time grid: 2*TIME_NSTEP+1 points
 TIME_NSTEP = 480
@@ -69,6 +71,13 @@ MAX_LSTEP = 0.05 * u.Rsun
 SLICE_RADIUS_RP = 3
 SLICE_DENSITY_FRACTION = 0.6  # Require rho > this fraction of the seed density.
 PHI_EDGES = np.linspace(-90, 90, 91) * u.degree
+CANDIDATE_DENSITY_FRACTION = (
+    1e-3  # alphaMdot traces cells denser than this times the seed
+)
+CROSSING_RADIUS_MIN_RP = (
+    0.7  # alphaMdot drops crossings this close to the BH (inner ring)
+)
+TAU_BINS = 70
 TAU_CELL_FRACTION = 0.95  # Fraction of the actual upward tau used for N_cells.
 
 PROFILE_FIGSIZE = (9, 4.6)
@@ -187,7 +196,9 @@ def get_nozzle_slice_cells(
     d_inplane = np.sum(r_r0**2, axis=1) - d_normal**2  # (r - r0)^2 - ((r - r0) dot n)^2
     indices = indices[
         (np.abs(d_normal) < Rcell[indices])  # in-plane
-        & (d_inplane <= (SLICE_RADIUS_RP * r_p) ** 2)  # in-plane distance < SLICE_RADIUS_RP * r_p
+        & (
+            d_inplane <= (SLICE_RADIUS_RP * r_p) ** 2
+        )  # in-plane distance < SLICE_RADIUS_RP * r_p
         & (np.sum(fields["position"][indices] * r0, axis=1) > 0)  # same side of BH
     ]
     return indices
@@ -280,7 +291,9 @@ def get_seed_coords_plane(
     remaining = N - len(pos0)
     while remaining:
         proposals = lower + rng.random((min(remaining, 1024), 2)) * width
-        accepted = [in_hull(hull_points, coord) for coord in proposals.to_value(pos0.units)]
+        accepted = [
+            in_hull(hull_points, coord) for coord in proposals.to_value(pos0.units)
+        ]
         pos_append.append(r0 + proposals[accepted] @ basis)
         remaining -= sum(accepted)
     return np.concatenate([pos0, *pos_append])
@@ -351,7 +364,9 @@ def compute_streamline_profiles(
     mass_profile = u.unyt_array(
         np.empty(len(times)), fields["density"].units * fields["volume"].units
     )
-    mass_flux_profile = u.unyt_array(np.empty(len(times)), mass_profile.units / times.units)
+    mass_flux_profile = u.unyt_array(
+        np.empty(len(times)), mass_profile.units / times.units
+    )
     entropy_profile = u.unyt_array(np.empty(len(times)), fields["entropy"].units)
     flow_profiles = {
         name: u.unyt_array(np.empty(len(times)), value.units)
@@ -359,13 +374,17 @@ def compute_streamline_profiles(
     }
 
     # Sample native cells and form the mass-weighted means at each time.
-    for i_time, pos, s in trace_streamlines(pos0, times, tree, fields["velocity"], max_step):
+    for i_time, pos, s in trace_streamlines(
+        pos0, times, tree, fields["velocity"], max_step
+    ):
         cell_indices = tree.query(pos.to_value("code_length"), workers=WORKERS)[1]
         cell_indices = np.unique(cell_indices)
         rho = fields["density"][cell_indices]
         mass = fields["density"][cell_indices] * fields["volume"][cell_indices]
         mass_slice = np.sum(mass)
-        entropy_profile[i_time] = np.sum(mass * fields["entropy"][cell_indices]) / mass_slice
+        entropy_profile[i_time] = (
+            np.sum(mass * fields["entropy"][cell_indices]) / mass_slice
+        )
         for name, value in sample_flow_fields(fields, cell_indices).items():
             flow_profiles[name][i_time] = np.sum(mass * value) / mass_slice
         mass_profile[i_time] = mass_slice
@@ -381,7 +400,9 @@ def compute_streamline_profiles(
             energy_specific_profile[name][i_time] = (
                 np.sum(mass * energy_density_cell / rho) / mass_slice
             )
-            energy_density_profile[name][i_time] = np.sum(mass * energy_density_cell) / mass_slice
+            energy_density_profile[name][i_time] = (
+                np.sum(mass * energy_density_cell) / mass_slice
+            )
 
     return {
         "specific"         : energy_specific_profile,
@@ -438,7 +459,9 @@ def compute_azimuthal_profiles(
         return wedge_sum(mass * values) / wedge_mass
 
     wedge_angle = (PHI_EDGES[1] - PHI_EDGES[0]).to_value("rad")
-    mass_flux = rotation * wedge_sum(mass * angular_momentum / (x**2 + y**2)) / wedge_angle
+    mass_flux = (
+        rotation * wedge_sum(mass * angular_momentum / (x**2 + y**2)) / wedge_angle
+    )
     residence_time = wedge_mass / mass_flux
     flow_time = np.cumsum(residence_time) - residence_time / 2
     rho = fields["density"]
@@ -455,6 +478,138 @@ def compute_azimuthal_profiles(
         "entropy"       : mass_mean(fields["entropy"]),
         "flow"          : {name: mass_mean(value) for name, value in flow.items()},
         "mass_flux"     : mass_flux,
+    }  # fmt:skip
+
+
+def plane_crossings(fields, cells, seed, tree, times, aperture, normal):
+    """Time and offset from the seed where each path first crosses, along ``normal``, the
+    plane through the seed.
+
+    Only crossings within ``aperture`` of the seed on its side of the BH count; nan otherwise.
+    """
+    r0 = fields["position"][seed]
+    crossing_time = np.full(len(cells), np.nan) * times.units
+    crossing_offset = np.full((len(cells), 3), np.nan) * r0.units
+    i0 = np.flatnonzero(times == 0).item()
+    start = previous = None
+    for i_time, position, _ in trace_streamlines(
+        fields["position"][cells], times, tree, fields["velocity"], MAX_LSTEP
+    ):
+        side = np.sum((position - r0) * normal, axis=1)
+        if i_time == i0:
+            start = (side, position)
+        else:
+            step = 1 if i_time > i0 else -1
+            if i_time - step == i0:
+                previous = start
+            (early_side, early_position), (late_side, late_position) = (
+                previous,
+                (side, position),
+            )[::step]
+            early_time, late_time = times[[i_time - step, i_time]][::step]
+            crossed = np.flatnonzero(
+                np.isnan(crossing_time) & (early_side < 0) & (late_side >= 0)
+            )
+            fraction = early_side[crossed] / (early_side[crossed] - late_side[crossed])
+            point = early_position[crossed] + fraction[:, None] * (
+                late_position[crossed] - early_position[crossed]
+            )
+            inside = (np.linalg.norm(point - r0, axis=1) < aperture) & (
+                np.sum(point * r0, axis=1) > 0
+            )
+            crossed, fraction, point = crossed[inside], fraction[inside], point[inside]
+            crossing_time[crossed] = early_time + fraction * (late_time - early_time)
+            crossing_offset[crossed] = point - r0
+        previous = (side, position)
+    return crossing_time, crossing_offset
+
+
+def select_densest(tau, density, mass, eligible, edges, target):
+    """Per tau bin, the densest eligible cells until their mass reaches ``target`` times the bin
+    width; returns the selection mask and each bin's lowest selected density (nan if empty)."""
+    in_bin = np.digitize(tau, edges) - 1
+    selected = np.zeros(len(tau), dtype=bool)
+    threshold = np.full(len(edges) - 1, np.nan) * density.units
+    for i_bin, width in enumerate(np.diff(edges)):
+        members = np.flatnonzero(eligible & (in_bin == i_bin))
+        members = members[np.argsort(-density[members].v)]
+        mass_before = np.cumsum(mass[members].v) - mass[members].v
+        keep = members[mass_before < (target * width).to_value(mass.units)]
+        selected[keep] = True
+        if keep.size:
+            threshold[i_bin] = density[keep[-1]]
+    return selected, threshold
+
+
+def compute_alpha_mdot_profiles(
+    fields: dict[str, u.unyt_array],
+    energy_fields: dict[str, u.unyt_array],
+    streamline: dict[str, u.unyt_array | NDArray[np.intp]],
+    r_p: u.unyt_quantity,
+    i_center_cell: int | np.intp,
+    tree: cKDTree,
+    target: u.unyt_quantity,
+) -> dict[str, u.unyt_array | dict[str, u.unyt_array]]:
+    """Mass means over the densest cells per tau bin, up to a mass flux ``target``.
+
+    tau is minus the time at which a cell's path crosses the radial-vertical plane through the
+    seed. Same keys as compute_streamline_profiles, plus ``tau``, the bin centres, and
+    ``threshold``, each bin's lowest selected density over the seed density.
+    """
+    r0, rho = fields["position"][i_center_cell], fields["density"]
+    azimuthal = np.array([-r0[1].v, r0[0].v, 0.0])
+    azimuthal *= np.sign(
+        azimuthal @ fields["velocity"][i_center_cell].v
+    ) / np.linalg.norm(azimuthal)
+    reach = 1.5 * np.max(np.abs(streamline["s"]))
+    candidates = np.flatnonzero(
+        (np.sum((fields["position"] - r0) ** 2, axis=1) < reach**2)
+        & (rho > CANDIDATE_DENSITY_FRACTION * rho[i_center_cell])
+    )
+    crossing_time, crossing_offset = plane_crossings(
+        fields,
+        candidates,
+        i_center_cell,
+        tree,
+        streamline["t"],
+        SLICE_RADIUS_RP * r_p,
+        azimuthal,
+    )
+    found = np.isfinite(crossing_time)
+    cells, tau = candidates[found], -crossing_time[found]
+    crossing = r0 + crossing_offset[found]
+    eligible = np.linalg.norm(crossing[:, :2], axis=1) > CROSSING_RADIUS_MIN_RP * r_p
+    edges = np.linspace(-1, 1, TAU_BINS + 1) * STEAMLINE_INT_RANGE
+    mass = rho[cells] * fields["volume"][cells]
+    selected, threshold = select_densest(tau, rho[cells], mass, eligible, edges, target)
+    cells, tau, mass = cells[selected], tau[selected], mass[selected]
+
+    def bin_sum(weights):
+        return np.histogram(tau, edges, weights=weights)[0]
+
+    bin_mass = bin_sum(mass)
+
+    def mass_mean(values):
+        return bin_sum(mass * values) / bin_mass
+
+    centers = 0.5 * (edges[1:] + edges[:-1])
+    specific = {
+        name: mass_mean(field[cells] / rho[cells])
+        for name, field in energy_fields.items()
+    }
+    density = {name: mass_mean(field[cells]) for name, field in energy_fields.items()}
+    flow = sample_flow_fields(fields, cells)
+    return {
+        "tau"           : centers,
+        "threshold"     : (threshold / rho[i_center_cell]).to("dimensionless"),
+        "specific"      : specific,
+        "density"       : density,
+        "Ediss_specific": integrate_in_time(specific["dissipation"], centers).in_units("erg/g"),
+        "Ediss_density" : integrate_in_time(density["dissipation"], centers).in_units("erg/cm**3"),
+        "mass"          : bin_mass,
+        "entropy"       : mass_mean(fields["entropy"][cells]),
+        "flow"          : {name: mass_mean(value) for name, value in flow.items()},
+        "mass_flux"     : bin_mass / np.diff(edges),
     }  # fmt:skip
 
 
@@ -496,9 +651,16 @@ def load_cache(path: str) -> dict:
 
 
 def load_fields(snap: richio.Snapshot) -> dict[str, u.unyt_array]:
-    """Read native fields; position and velocity are (N, 3) unyt arrays in code units."""
+    """Read native fields; position and velocity are (N, 3) unyt arrays in code units.
+
+    Snapshots without mesh-generating points (some NPY runs) use the cell centres of mass.
+    """
+    try:
+        position = np.column_stack((snap.X, snap.Y, snap.Z))
+    except AttributeError:
+        position = np.column_stack((snap.CMx, snap.CMy, snap.CMz))
     return {
-        "position"    : np.column_stack((snap.X, snap.Y, snap.Z)),
+        "position"    : position,
         "velocity"    : np.column_stack((snap.vx, snap.vy, snap.vz)),
         "density"     : snap.rho,
         "volume"      : snap.volume,
@@ -511,7 +673,9 @@ def load_fields(snap: richio.Snapshot) -> dict[str, u.unyt_array]:
     }  # fmt:skip
 
 
-def get_max_density_cell(fields: dict[str, u.unyt_array], r_p: u.unyt_quantity) -> np.intp:
+def get_max_density_cell(
+    fields: dict[str, u.unyt_array], r_p: u.unyt_quantity
+) -> np.intp:
     """Return the densest native cell in the ROI outside the seed radius cut."""
     x, y, z = fields["position"].T
     r = np.sqrt(x**2 + y**2 + z**2)
@@ -528,7 +692,9 @@ def get_max_density_cell(fields: dict[str, u.unyt_array], r_p: u.unyt_quantity) 
     return seed_cell
 
 
-def get_max_dissipation_cell(fields: dict[str, u.unyt_array], r_p: u.unyt_quantity) -> np.intp:
+def get_max_dissipation_cell(
+    fields: dict[str, u.unyt_array], r_p: u.unyt_quantity
+) -> np.intp:
     """Maximize volumetric dissipation in the nozzle ROI outside the radius cut.
 
     Search 0 <= x <= 2 r_p, |y|, |z| <= r_p, and
@@ -566,7 +732,9 @@ def get_streamline(
 
     pos_grid = u.unyt_array(np.empty((len(t_grid), 3)), pos0.units)
     s_grid = u.unyt_array(np.empty(len(t_grid)), pos0.units)
-    for i_time, pos, s in trace_streamlines(pos0, t_grid, tree, fields["velocity"], MAX_LSTEP):
+    for i_time, pos, s in trace_streamlines(
+        pos0, t_grid, tree, fields["velocity"], MAX_LSTEP
+    ):
         pos_grid[i_time] = pos[0]
         s_grid[i_time] = s[0]
     # Group consecutive path samples that visit the same native cell.
@@ -603,6 +771,48 @@ def get_streamline(
     }  # fmt:skip
 
 
+def get_nozzle_edge_streamlines(
+    fields: dict[str, u.unyt_array],
+    streamline: dict[str, u.unyt_array | NDArray[np.intp]],
+    r_p: u.unyt_quantity,
+    i_center_cell: int | np.intp,
+    tree: cKDTree,
+) -> u.unyt_array:
+    """Trace the radial and vertical edges of the projected launch-seed cloud.
+
+    Reuse the cohort's aperture, hemisphere and density cuts, then project the
+    native seeds onto the main seed's velocity-normal plane. Select the minimum
+    and maximum signed displacement along the BH-to-main-seed radial direction,
+    and the minimum and maximum signed z coordinate.
+    Extra seeds sampled inside their convex hull cannot extend these extrema.
+
+    Return positions with shape ``(len(streamline['t']), 4, 3)`` in the native
+    length unit; axis 1 is ordered inner, outer, lowest, highest. Use the nearest-cell
+    midpoint tracer and time samples. These are launch edges, not a guaranteed
+    envelope of the entire advected cohort at later times.
+    """
+    seed_cells = get_nozzle_slice_cells(fields, i_center_cell, r_p)
+    seeds = get_seed_coords_plane(fields, seed_cells, i_center_cell)
+    center = fields["position"][i_center_cell]
+    radial_direction = center / np.linalg.norm(center)
+    radial_offset = (seeds - center) @ radial_direction
+    edge_seeds = seeds[
+        [
+            np.argmin(radial_offset),
+            np.argmax(radial_offset),
+            np.argmin(seeds[:, 2]),
+            np.argmax(seeds[:, 2]),
+        ]
+    ]
+
+    paths = u.unyt_array(np.empty((len(streamline["t"]), 4, 3)), seeds.units)
+    for i_time, positions, _ in trace_streamlines(
+        edge_seeds, streamline["t"], tree, fields["velocity"], MAX_LSTEP
+    ):
+        paths[i_time] = positions
+    return paths
+
+
 def compute_energy_fields(
     fields: dict[str, u.unyt_array], MBH: u.unyt_quantity, r_p: u.unyt_quantity
 ) -> dict[str, u.unyt_array]:
@@ -613,7 +823,9 @@ def compute_energy_fields(
     r = np.sqrt(np.sum(fields["position"] ** 2, axis=1))
 
     # Preserve this diagnostic's exact r_s, rather than dev's rounded run value.
-    PhiPW = softened_pw_potential(r, MBH, 2 * u.G * MBH / u.c**2, SMOOTHING_LENGTH_RP * r_p)
+    PhiPW = softened_pw_potential(
+        r, MBH, 2 * u.G * MBH / u.c**2, SMOOTHING_LENGTH_RP * r_p
+    )
     # Assemble the orbital, thermal, radiation, pressure, and heating fields.
     volume_fields = {
         "orbital"           : fields["density"] * (kinetic_xy + kinetic_z + PhiPW),
@@ -649,8 +861,12 @@ def compute_column_profiles(
 
     # Calculate radiation energy density and extinction on native cells.
     u_rad_cell = fields["density"] * fields["erad"]
-    alpha_ross_cell = richio.opacity.rosseland_alpha(fields["temperature"], fields["density"])
-    alpha_planck_cell = richio.opacity.planck_alpha(fields["temperature"], fields["density"])
+    alpha_ross_cell = richio.opacity.rosseland_alpha(
+        fields["temperature"], fields["density"]
+    )
+    alpha_planck_cell = richio.opacity.planck_alpha(
+        fields["temperature"], fields["density"]
+    )
 
     # Resample onto a grid uniform in x/y and sinh-spaced in z.
     box = [-XY, -XY, -z_half_width, XY, XY, z_half_width]
@@ -705,10 +921,14 @@ def compute_column_profiles(
     dz_upper = np.diff(np.maximum(z_grid, 0 * z_grid.units))
     upper = dz_upper > 0 * dz_upper.units
     upper_indices = column_indices[:, upper]
-    dtau_upper = (alpha_ross_cell[upper_indices] * dz_upper[upper]).in_units("dimensionless")
+    dtau_upper = (alpha_ross_cell[upper_indices] * dz_upper[upper]).in_units(
+        "dimensionless"
+    )
     tau_from_midplane = np.cumsum(dtau_upper, axis=1)
     tau_upper = tau_from_midplane[:, -1]
-    crossing_bin = np.argmax(tau_from_midplane >= TAU_CELL_FRACTION * tau_upper[:, None], axis=1)
+    crossing_bin = np.argmax(
+        tau_from_midplane >= TAU_CELL_FRACTION * tau_upper[:, None], axis=1
+    )
     N95 = []
     for ids, contributions, stop in zip(upper_indices, dtau_upper, crossing_bin):
         # Count distinct positive-opacity cells up to and including the crossing.
@@ -717,9 +937,9 @@ def compute_column_profiles(
     N95 = np.array(N95)
     eps_rad_stream = fields["erad"][stream_indices].in_units("erg/g")
     # Density-weighted specific radiation energy: integral(rho eps_rad dz) / Sigma.
-    eps_rad_column = (np.sum(u_rad_cell[column_indices] * dz, axis=1) / Sigma_column).in_units(
-        "erg/g"
-    )
+    eps_rad_column = (
+        np.sum(u_rad_cell[column_indices] * dz, axis=1) / Sigma_column
+    ).in_units("erg/g")
     columns = {
         "cooling_time"   : t_cool[pixel_x, pixel_y],
         "vertical_time"  : t_vertical[pixel_x, pixel_y],
@@ -812,13 +1032,17 @@ def compute_single_cell_profiles(
     stream_indices, dt_cell = streamline["indices"], streamline["dt"]
 
     # Pair volumetric energy with specific energy at each visited cell.
-    energy_density = {name: field[stream_indices] for name, field in energy_fields.items()}
+    energy_density = {
+        name: field[stream_indices] for name, field in energy_fields.items()
+    }
     specific_energy = {
         name: field[stream_indices] / fields["density"][stream_indices]
         for name, field in energy_fields.items()
     }
     # Locate visit entries and the elapsed part of each visit at the plotted time.
-    t_entry = streamline["t"][0] + np.concatenate([0 * dt_cell[:1], np.cumsum(dt_cell[:-1])])
+    t_entry = streamline["t"][0] + np.concatenate(
+        [0 * dt_cell[:1], np.cumsum(dt_cell[:-1])]
+    )
     dt_to_sample = streamline["time"] - t_entry
 
     # Sum completed visits, then add the current visit up to its sample time.
@@ -895,7 +1119,8 @@ def add_distance_axis(
     offset.set_x(0)
     offset.set_horizontalalignment("left")
     offset.set_transform(
-        offset.get_transform() + ScaledTranslation(0, 16 / 72, ax.figure.dpi_scale_trans)
+        offset.get_transform()
+        + ScaledTranslation(0, 16 / 72, ax.figure.dpi_scale_trans)
     )
     return top
 
@@ -920,7 +1145,9 @@ def add_density_contours(ax: Axes, xspace, yspace, image) -> None:
     ax.clabel(contours, fmt="%d", fontsize=8)
 
 
-def set_flow_axis(ax: Axes, x: u.unyt_array, streamline, distance_ax: Axes | None = None) -> None:
+def set_flow_axis(
+    ax: Axes, x: u.unyt_array, streamline, distance_ax: Axes | None = None
+) -> None:
     """Limit and label x as tracing time, with arc length above distance_ax, or as azimuth."""
     is_time = x.units.dimensions == u.dimensions.time
     ax.set(
@@ -937,13 +1164,17 @@ def compute_nozzle_maps(
     streamline: dict[str, u.unyt_array | NDArray[np.intp]],
     r_p: u.unyt_quantity,
     tree: cKDTree,
+    i_center_cell: int | np.intp,
 ) -> dict[str, u.unyt_array]:
     """Nearest-cell density at z=0 and on the vertical surface under the central path.
 
     The x-y map spans x/r_p in [-3, 5], y/r_p in [-4, 4]; the s-z map samples
-    (x_main(t), y_main(t), z) against arc length s along the path.
+    (x_main(t), y_main(t), z) against arc length s along the path. ``edges`` are the
+    inner, outer, lowest and highest seed paths of get_nozzle_edge_streamlines.
     """
     path = streamline["grid_positions"].in_units("Rsun")
+    edges = get_nozzle_edge_streamlines(fields, streamline, r_p, i_center_cell, tree)
+    edges = edges.in_units("Rsun")
     positions = fields["position"].in_units("Rsun")
     box = (np.array([-3, -4, 5, 4]) * r_p).in_units("Rsun")
     print("Nozzle: richio z=0 slice; bounds [xmin, ymin, xmax, ymax]:", box)
@@ -958,14 +1189,25 @@ def compute_nozzle_maps(
         box_size=box,
         workers=WORKERS,
     )
-    height = max(NOZZLE_Z_HALF_HEIGHT, 1.05 * np.max(np.abs(path[:, 2])))
+    height = max(
+        NOZZLE_Z_HALF_HEIGHT,
+        1.05 * np.max(np.abs(path[:, 2])),
+        1.05 * np.max(np.abs(edges[:, 2:, 2])),
+    )
     z = np.linspace(-height, height, NOZZLE_NZ)
     points = u.unyt_array(np.empty((len(path), len(z), 3)), path.units)
     points[..., :2] = path[:, None, :2]
     points[..., 2] = z[None, :]
     indices = tree.query(points.to_value("code_length"), workers=WORKERS)[1]
     s = streamline["s"].in_units("Rsun")
-    print("Nozzle s-z: grid:", indices.shape, "; s bounds:", s[[0, -1]], "; dz:", z[1] - z[0])
+    print(
+        "Nozzle s-z: grid:",
+        indices.shape,
+        "; s bounds:",
+        s[[0, -1]],
+        "; dz:",
+        z[1] - z[0],
+    )
     return {
         "xy_density": xy_density.in_units("g/cm**3"),
         "x"         : x,
@@ -974,22 +1216,28 @@ def compute_nozzle_maps(
         "s"         : s,
         "z"         : z,
         "path"      : path,
+        "edges"     : edges,
     }  # fmt:skip
 
 
 def plot_nozzle_geometry(nozzle: dict[str, u.unyt_array]) -> tuple[Figure, NDArray]:
     """Plot compute_nozzle_maps at equal aspect, sharing the x-y color range.
 
-    Black contours mark the top whole decades of log10 rho; the line is the central path.
+    Black contours mark the top whole decades of log10 rho. Lines: the central path, the
+    inner/outer edge paths in x-y and the lowest/highest in s-z, the latter drawn at
+    the central path's s for the same time.
     """
-    path, s, z = nozzle["path"], nozzle["s"], nozzle["z"]
-    color = plt.rcParams["axes.prop_cycle"].by_key()["color"][0]
+    path, edges, s, z = nozzle["path"], nozzle["edges"], nozzle["s"], nozzle["z"]
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     plt.style.use(dev.path)
     fig, (xy_ax, sz_ax) = plt.subplots(
         2,
         1,
         figsize=NOZZLE_FIGSIZE,
-        height_ratios=[np.ptp(nozzle["y"]) / np.ptp(nozzle["x"]), np.ptp(z) / np.ptp(s)],
+        height_ratios=[
+            np.ptp(nozzle["y"]) / np.ptp(nozzle["x"]),
+            np.ptp(z) / np.ptp(s),
+        ],
         constrained_layout=True,
     )
     _, image = richio.plots.scalar_map(
@@ -1000,15 +1248,29 @@ def plot_nozzle_geometry(nozzle: dict[str, u.unyt_array]) -> tuple[Figure, NDArr
         colorbar_label=r"$\log_{10}[\rho/(\mathrm{g\,cm^{-3}})]$",
     )
     add_density_contours(xy_ax, nozzle["x"], nozzle["y"], image)
-    xy_ax.plot(path[:, 0], path[:, 1], color=color, lw=1.3)
+    for line, label, color in [
+        (path, "Main", colors[0]),
+        (edges[:, 0], "Inner edge", colors[1]),
+        (edges[:, 1], "Outer edge", colors[6]),
+    ]:
+        xy_ax.plot(line[:, 0], line[:, 1], color=color, lw=1.3, label=label)
     xy_ax.set(xlabel=r"$x\ [R_\odot]$", ylabel=r"$y\ [R_\odot]$")
+    xy_ax.legend()
     xy_ax.grid(False)
 
     vmin, vmax = image.get_clim()
-    _, image = richio.plots.scalar_map(nozzle["sz_density"], s, z, ax=sz_ax, vmin=vmin, vmax=vmax)
+    _, image = richio.plots.scalar_map(
+        nozzle["sz_density"], s, z, ax=sz_ax, vmin=vmin, vmax=vmax
+    )
     image.colorbar.remove()
     add_density_contours(sz_ax, s, z, image)
-    sz_ax.plot(s, path[:, 2], color=color, lw=1.3)
+    for height, label, color in [
+        (path[:, 2], "Main", colors[0]),
+        (edges[:, 2, 2], "Lowest seed", colors[1]),
+        (edges[:, 3, 2], "Highest seed", colors[6]),
+    ]:
+        sz_ax.plot(s, height, color=color, lw=1.3, label=label)
+    sz_ax.legend()
     sz_ax.set(
         xlim=s[[0, -1]],
         ylim=z[[0, -1]],
@@ -1016,8 +1278,6 @@ def plot_nozzle_geometry(nozzle: dict[str, u.unyt_array]) -> tuple[Figure, NDArr
         ylabel=r"$z\ [R_\odot]$",
     )
     sz_ax.grid(False)
-    plt.show()
-    plt.close(fig)
     return fig, np.array([xy_ax, sz_ax])
 
 
@@ -1029,7 +1289,9 @@ def plot_timescales(
     """Plot three column timescales and the photosphere escape time in stellar dynamical-time units."""
     stream_time = streamline["time"]
     stream_marker = "o" if len(stream_time) == 1 else None
-    fig, timescale_ax = plt.subplots(figsize=TIMESCALE_PROFILE_FIGSIZE, constrained_layout=True)
+    fig, timescale_ax = plt.subplots(
+        figsize=TIMESCALE_PROFILE_FIGSIZE, constrained_layout=True
+    )
     # Compare each column timescale with the stellar dynamical time.
     for t_over_tdyn, label in [
         (columns["cooling_time"] / t_dyn, r"$t_c$"),
@@ -1055,8 +1317,6 @@ def plot_timescales(
     timescale_ax.set_xlabel(r"$t\ [\mathrm{s}]$")
     timescale_ax.set_ylabel(r"$t/t_\mathrm{dyn}$")
     timescale_ax.legend(ncols=2)
-    plt.show()
-    plt.close(fig)
     return fig, timescale_ax
 
 
@@ -1140,7 +1400,11 @@ def plot_single_cell_energy_density(
             )
     # Bernoulli density: rho B = u_orb + u_int + u_rad + P_gas + P_rad.
     bernoulli_density = (
-        orbital_energy + internal_energy + radiation_energy + gas_pressure + radiation_pressure
+        orbital_energy
+        + internal_energy
+        + radiation_energy
+        + gas_pressure
+        + radiation_pressure
     ).in_units("erg/cm**3")
     for sign in (-1, 1):
         opposite_sign = (bernoulli_density > 0) != (sign > 0)
@@ -1175,14 +1439,12 @@ def plot_single_cell_energy_density(
             label=r"$E_\mathrm{diss}$",
         )
         add_distance_axis(profile_ax, streamline)
-        profile_ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncols=2)
+        profile_ax.legend()
     # Show energy gains and losses on a symmetric scale.
     delta_limit = max(abs(limit) for limit in delta_ax.get_ylim())
     delta_ax.set_ylim(-delta_limit, delta_limit)
     delta_ax.set_xlabel(r"$t\ [\mathrm{s}]$")
     delta_ax.set_ylabel(r"Energy density change $[\mathrm{erg\,cm^{-3}}]$")
-    plt.show()
-    plt.close(fig)
     return fig, (ax, delta_ax)
 
 
@@ -1232,8 +1494,12 @@ def plot_energy_profile(
     if mass_flux:
         ylabel = "Mass-flux mean\nspecific energy"
     marker = "o" if len(coordinate) == 1 else None
-    energy_fig, energy_ax = plt.subplots(figsize=ENERGY_PROFILE_FIGSIZE, constrained_layout=True)
-    change_fig, change_ax = plt.subplots(figsize=ENERGY_PROFILE_FIGSIZE, constrained_layout=True)
+    energy_fig, energy_ax = plt.subplots(
+        figsize=ENERGY_PROFILE_FIGSIZE, constrained_layout=True
+    )
+    change_fig, change_ax = plt.subplots(
+        figsize=ENERGY_PROFILE_FIGSIZE, constrained_layout=True
+    )
     # Pair each energy profile with its change from the first upstream sample.
     for name, subscript, color_index in [
         ("orbital", "orb", 0),
@@ -1250,7 +1516,9 @@ def plot_energy_profile(
                 label = rf"{label}/\rho"
         # The log plot shows orbital magnitude, with line style marking its sign.
         for sign in (-1, 1) if name == "orbital" else (0,):
-            plotted = np.abs(energy_profile) if name == "orbital" else energy_profile.copy()
+            plotted = (
+                np.abs(energy_profile) if name == "orbital" else energy_profile.copy()
+            )
             linestyle, sign_label = "-", ""
             if sign:
                 opposite_sign = (energy_profile > 0) != (sign > 0)
@@ -1263,7 +1531,8 @@ def plot_energy_profile(
                 nonpositive="mask",
                 color=profile_colors[color_index],
                 linestyle=linestyle,
-                label=(rf"$|{label}|$" if name == "orbital" else rf"${label}$") + sign_label,
+                label=(rf"$|{label}|$" if name == "orbital" else rf"${label}$")
+                + sign_label,
                 marker=marker,
                 markersize=3,
             )
@@ -1338,8 +1607,8 @@ def plot_energy_profile(
         set_flow_axis(profile_ax, coordinate, streamline)
     # Leave space below the energy curves for the legend.
     energy_ax.set_ylim(bottom=energy_ax.get_ylim()[0] / 10)
-    energy_ax.legend(loc="lower right", ncols=2, fontsize=10)
-    change_ax.legend(loc="upper right", ncols=2, fontsize=9)
+    energy_ax.legend()
+    change_ax.legend()
     energy_ax.set_ylabel(rf"{ylabel} $[{unit_label}]$")
     change_ax.set_ylabel(rf"{ylabel} change $[{unit_label}]$")
     if E_circ is not None:
@@ -1354,16 +1623,14 @@ def plot_energy_profile(
         right.set_ylabel(rf"{ylabel} change $[{unit_label}]$")
         offset = right.yaxis.get_offset_text()
         offset.set_transform(
-            offset.get_transform() + ScaledTranslation(0, 16 / 72, change_fig.dpi_scale_trans)
+            offset.get_transform()
+            + ScaledTranslation(0, 16 / 72, change_fig.dpi_scale_trans)
         )
     # Show energy gains and losses on a symmetric scale.
     change_limit = max(abs(limit) for limit in change_ax.get_ylim())
     change_ax.set_ylim(-change_limit, change_limit)
     if energy_unit == "erg/g" and not SHOW_ABSOLUTE_ENERGY:
         plt.close(energy_fig)
-    plt.show()
-    plt.close(energy_fig)
-    plt.close(change_fig)
     return (energy_fig, energy_ax), (change_fig, change_ax)
 
 
@@ -1416,84 +1683,67 @@ def plot_slice_energy_density(
 
 
 def plot_flow_profiles(
-    streamline: dict[str, u.unyt_array | NDArray[np.intp]],
-    cell_x: u.unyt_array,
-    single: dict[str, u.unyt_array | dict[str, u.unyt_array]],
-    slice_x: u.unyt_array | None = None,
-    slices: dict[str, u.unyt_array | dict[str, u.unyt_array]] | None = None,
-) -> tuple[Figure, NDArray, Axes]:
-    """Five linear panels: pressure, density, temperature, velocity, and entropy.
-
-    Solid curves show the central path's visited native cells (single) at cell_x.
-    Dashed curves show the slice mass means sum(rho V q)/sum(rho V) at slice_x.
-    Average cell temperatures and speed magnitudes directly; the vertical curve is
-    mean(abs(vz)), not abs(mean(vz)). Entropy uses the native gas tracer, without
-    adding radiation entropy. Omit slices to plot only the single streamline.
-    """
-    cell = {**single["flow"], "entropy": single["entropy"]}
-    if slices is not None:
-        mass_mean = {**slices["flow"], "entropy": slices["entropy"]}
-    fig, axes = plt.subplots(
-        5, 1, figsize=FLOW_PROFILE_FIGSIZE, sharex=True, constrained_layout=True
-    )
-    pressure_ax, density_ax, temperature_ax, velocity_ax, entropy_ax = axes
-    vertical_ax = velocity_ax.twinx()
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-
-    for name, ax, symbol, unit, color in [
-        ("gas_pressure", pressure_ax, r"P_\mathrm{gas}", "erg/cm**3", colors[0]),
-        ("radiation_pressure", pressure_ax, r"P_\mathrm{rad}", "erg/cm**3", colors[1]),
-        ("density", density_ax, r"\rho", "g/cm**3", colors[0]),
-        ("gas_temperature", temperature_ax, r"T_\mathrm{gas}", "K", colors[0]),
-        ("radiation_temperature", temperature_ax, r"T_\mathrm{rad}", "K", colors[1]),
-        ("in_plane_velocity", velocity_ax, r"|v_{xy}|", "km/s", colors[0]),
-        ("vertical_velocity", vertical_ax, r"|v_z|", "km/s", colors[1]),
-        ("entropy", entropy_ax, "s", "erg/(g*K)", colors[0]),
-    ]:
-        cell_values = cell[name]
-        if name != "gas_temperature":  # The native gas temperature is already K.
-            cell_values = cell_values.in_units(unit)
-        ax.plot(
-            cell_x,
-            cell_values,
-            color=color,
-            lw=1,
-            alpha=0.7,
-            label=rf"${symbol}$, cell",
+    x: u.unyt_array,
+    flow: dict[str, u.unyt_array],
+    axes: NDArray | None = None,
+    label: str | None = None,
+    **line_kwargs,
+) -> tuple[Figure, NDArray]:
+    """Pressure, density, temperature, speed and gas entropy against x; pass axes to overlay."""
+    panels = [
+        (
+            r"Pressure $[\mathrm{erg\,cm^{-3}}]$",
+            "erg/cm**3",
+            {
+                "gas_pressure": r"P_\mathrm{gas}",
+                "radiation_pressure": r"P_\mathrm{rad}",
+            },
+        ),
+        (r"$\rho\ [\mathrm{g\,cm^{-3}}]$", "g/cm**3", {"density": r"\rho"}),
+        (
+            r"Temperature $[\mathrm{K}]$",
+            "K",
+            {
+                "gas_temperature": r"T_\mathrm{gas}",
+                "radiation_temperature": r"T_\mathrm{rad}",
+            },
+        ),
+        (
+            r"Speed $[\mathrm{km\,s^{-1}}]$",
+            "km/s",
+            {"in_plane_velocity": r"|v_{xy}|", "vertical_velocity": r"|v_z|"},
+        ),
+        (
+            "Specific entropy\n" + r"$[\mathrm{erg\,g^{-1}\,K^{-1}}]$",
+            "erg/(g*K)",
+            {"entropy": "s"},
+        ),
+    ]
+    if axes is None:
+        fig, axes = plt.subplots(
+            len(panels),
+            1,
+            figsize=FLOW_PROFILE_FIGSIZE,
+            sharex=True,
+            constrained_layout=True,
         )
-        if slices is not None:
-            mean_values = mass_mean[name]
-            if name != "gas_temperature":
-                mean_values = mean_values.in_units(unit)
+        for ax, (ylabel, _, _) in zip(axes, panels):
+            ax.set_ylabel(ylabel)
+        axes[3].set_yscale("log")
+        fig.align_ylabels(axes)
+    suffix = f", {label}" if label else ""
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    for ax, (_, unit, quantities) in zip(axes, panels):
+        for color, (name, symbol) in zip(colors, quantities.items()):
             ax.plot(
-                slice_x,
-                mean_values,
+                x,
+                flow[name].in_units(unit),
                 color=color,
-                ls="--",
-                lw=1.7,
-                label=rf"${symbol}$, mass mean",
+                label=f"${symbol}${suffix}",
+                **line_kwargs,
             )
-
-    pressure_ax.set_ylabel(r"Pressure $[\mathrm{erg\,cm^{-3}}]$")
-    density_ax.set_ylabel(r"$\rho\ [\mathrm{g\,cm^{-3}}]$")
-    temperature_ax.set_ylabel(r"Temperature $[\mathrm{K}]$")
-    velocity_ax.set_ylabel(r"$|v_{xy}|\ [\mathrm{km\,s^{-1}}]$", color=colors[0])
-    vertical_ax.set_ylabel(r"$|v_z|\ [\mathrm{km\,s^{-1}}]$", color=colors[1])
-    entropy_ax.set_ylabel("Specific entropy\n" + r"$[\mathrm{erg\,g^{-1}\,K^{-1}}]$")
-    velocity_ax.tick_params(axis="y", right=False, labelcolor=colors[0])
-    vertical_ax.tick_params(axis="y", left=False, labelcolor=colors[1])
-    vertical_ax.grid(False)
-    for ax in (*axes, vertical_ax):
-        ax.set(xscale="linear", yscale="linear")
-    for ax in (pressure_ax, density_ax, temperature_ax, entropy_ax):
-        ax.legend(ncols=2, fontsize=9)
-    handles, labels = velocity_ax.get_legend_handles_labels()
-    vertical_handles, vertical_labels = vertical_ax.get_legend_handles_labels()
-    velocity_ax.legend(handles + vertical_handles, labels + vertical_labels, ncols=2, fontsize=9)
-    axis_x = cell_x if slice_x is None else slice_x
-    set_flow_axis(entropy_ax, axis_x, streamline, distance_ax=pressure_ax)
-    fig.align_ylabels(axes)
-    return fig, axes, vertical_ax
+        ax.legend()
+    return axes[0].figure, axes
 
 
 def plot_slice_mass_and_flux(
@@ -1518,8 +1768,6 @@ def plot_slice_mass_and_flux(
     flux_ax.set_ylabel(r"$\dot M\ [M_\odot\,\mathrm{yr}^{-1}]$")
     for ax in (mass_ax, flux_ax):
         set_flow_axis(ax, x, streamline)
-    plt.show()
-    plt.close(fig)
     return fig, (mass_ax, flux_ax)
 
 
@@ -1546,15 +1794,15 @@ def plot_mass_flux(
     grid_time = streamline["t"]
     mdot_net, mdot_forward = flux["net"], flux["forward"]
     profile_colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, mdot_ax = plt.subplots(figsize=TIMESCALE_PROFILE_FIGSIZE, constrained_layout=True)
+    fig, mdot_ax = plt.subplots(
+        figsize=TIMESCALE_PROFILE_FIGSIZE, constrained_layout=True
+    )
     mdot_ax.plot(grid_time, mdot_net, color=profile_colors[7], label="Net")
     mdot_ax.plot(grid_time, mdot_forward, linestyle="--", label="Forward")
     mdot_ax.set_xlim(streamline["t"][0], streamline["t"][-1])
     mdot_ax.set_xlabel(r"$t\ [\mathrm{s}]$")
     mdot_ax.set_ylabel(r"$\dot M\ [M_\odot\,\mathrm{yr}^{-1}]$")
     mdot_ax.legend()
-    plt.show()
-    plt.close(fig)
     return fig, mdot_ax
 
 
@@ -1571,7 +1819,9 @@ def plot_streamline_height(
     # Express traced and native-cell heights above the midplane in solar radii.
     path_z = grid_positions[:, 2].in_units("Rsun")
     cell_z = stream_positions[:, 2].in_units("Rsun")
-    fig, height_ax = plt.subplots(figsize=HEIGHT_PROFILE_FIGSIZE, constrained_layout=True)
+    fig, height_ax = plt.subplots(
+        figsize=HEIGHT_PROFILE_FIGSIZE, constrained_layout=True
+    )
     height_ax.plot(grid_time, path_z, label="Streamline")
     height_ax.plot(stream_time, cell_z, linestyle="--", label="Cell centers")
     height_ax.axhline(0, color=profile_colors[3], linestyle=":")
@@ -1579,8 +1829,6 @@ def plot_streamline_height(
     height_ax.set_xlabel(r"$t\ [\mathrm{s}]$")
     height_ax.set_ylabel(r"$z\ [R_\odot]$")
     height_ax.legend(ncols=2)
-    plt.show()
-    plt.close(fig)
     return fig, height_ax
 
 
@@ -1595,12 +1843,18 @@ def plot_optical_depth_diagnostics(
     photosphere_height = columns["photosphere_height"].in_units("Rsun")
     column_cell_count95 = columns["cell_count95"]
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, axes = plt.subplots(1, 2, figsize=OPTICAL_DEPTH_FIGSIZE, constrained_layout=True)
+    fig, axes = plt.subplots(
+        1, 2, figsize=OPTICAL_DEPTH_FIGSIZE, constrained_layout=True
+    )
     # Follow optical depth, scale height, and photosphere height along the flow.
     height_ax = axes[0].twinx()
     axes[0].semilogy(stream_time, column_tau, color=colors[0])
-    height_ax.plot(stream_time, column_height, color=colors[1], linestyle="--", label=r"$H$")
-    height_ax.plot(stream_time, photosphere_height, color=colors[2], label=r"$H_{\rm ph}$")
+    height_ax.plot(
+        stream_time, column_height, color=colors[1], linestyle="--", label=r"$H$"
+    )
+    height_ax.plot(
+        stream_time, photosphere_height, color=colors[2], label=r"$H_{\rm ph}$"
+    )
     height_ax.set_yscale("log")
     height_ax.legend(loc="upper right", ncols=2)
     axes[0].set_xlim(streamline["t"][0], streamline["t"][-1])
@@ -1614,8 +1868,6 @@ def plot_optical_depth_diagnostics(
     axes[1].set_xlabel(rf"$N_{{{100 * TAU_CELL_FRACTION:g}\%,+}}$ (midplane upward)")
     axes[1].set_ylabel(r"$\tau$")
 
-    plt.show()
-    plt.close(fig)
     return fig, axes
 
 
@@ -1632,7 +1884,9 @@ def plot_height_scalings(
     cell_density = columns["cell_density"]
     cell_erad, column_erad = columns["cell_erad"], columns["column_erad"]
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, axes = plt.subplots(2, 2, figsize=HEIGHT_SCALING_FIGSIZE, constrained_layout=True)
+    fig, axes = plt.subplots(
+        2, 2, figsize=HEIGHT_SCALING_FIGSIZE, constrained_layout=True
+    )
     axes = axes.ravel()
     # Fit epsilon_rad versus H separately upstream and downstream of t=0.
     # Each native-cell visit has equal weight in the log-log fit.
@@ -1651,11 +1905,16 @@ def plot_height_scalings(
             branch_height = column_height[branch_mask]
             branch_log_height = log_height[branch_mask]
             branch_log_erad = log_erad[branch_mask]
-            branch_power, branch_log_norm = np.polyfit(branch_log_height, branch_log_erad, 1)
+            branch_power, branch_log_norm = np.polyfit(
+                branch_log_height, branch_log_erad, 1
+            )
             branch_normalization = u.unyt_quantity(10**branch_log_norm, "erg/g")
-            branch_fit_height = branch_height[[branch_height.argmin(), branch_height.argmax()]]
+            branch_fit_height = branch_height[
+                [branch_height.argmin(), branch_height.argmax()]
+            ]
             branch_fit_erad = (
-                branch_normalization * (branch_fit_height / (1 * u.Rsun)) ** branch_power
+                branch_normalization
+                * (branch_fit_height / (1 * u.Rsun)) ** branch_power
             )
             axes[0].scatter(
                 branch_height,
@@ -1682,13 +1941,7 @@ def plot_height_scalings(
     axes[0].set_xscale("log")
     axes[0].set_yscale("log")
     axes[0].legend(
-        loc="lower left",
-        bbox_to_anchor=(0, 1.02),
         ncols=2,
-        fontsize=10,
-        columnspacing=1,
-        handlelength=1.8,
-        borderaxespad=0,
     )
     axes[0].set_xlabel(r"$H\ [R_\odot]$")
     axes[0].set_ylabel(r"$\epsilon_{\rm rad}\ [\mathrm{erg\,g^{-1}}]$")
@@ -1701,7 +1954,9 @@ def plot_height_scalings(
         log_density = np.log10(density_profile.to_value("g/cm**3"))
         density_power, log_density_norm = np.polyfit(log_height, log_density, 1)
         density_normalization = u.unyt_quantity(10**log_density_norm, "g/cm**3")
-        fit_density = density_normalization * (fit_height / (1 * u.Rsun)) ** density_power
+        fit_density = (
+            density_normalization * (fit_height / (1 * u.Rsun)) ** density_power
+        )
         axes[1].scatter(column_height, density_profile, s=12, color=color)
         axes[1].plot(
             fit_height,
@@ -1735,9 +1990,13 @@ def plot_height_scalings(
             ("t<0", stream_time < 0 * u.s, colors[0]),
             ("t>0", stream_time > 0 * u.s, colors[1]),
         ]:
-            power, log_norm = np.polyfit(log_density[branch_mask], log_radiation[branch_mask], 1)
+            power, log_norm = np.polyfit(
+                log_density[branch_mask], log_radiation[branch_mask], 1
+            )
             branch_density = density_profile[branch_mask]
-            fit_density = branch_density[[branch_density.argmin(), branch_density.argmax()]]
+            fit_density = branch_density[
+                [branch_density.argmin(), branch_density.argmax()]
+            ]
             fit_radiation = (
                 u.unyt_quantity(10**log_norm, "erg/g")
                 * (fit_density / (1 * u.g / u.cm**3)) ** power
@@ -1767,9 +2026,9 @@ def plot_height_scalings(
         ax.set_xscale("log")
         ax.set_yscale("log")
         ax.set_xlabel(rf"${density_label}\ [\mathrm{{g\,cm^{{-3}}}}]$")
-        ax.set_ylabel(rf"$\epsilon_{{\rm rad,{sample_label}}}\ [\mathrm{{erg\,g^{{-1}}}}]$")
-        ax.legend(fontsize=10)
+        ax.set_ylabel(
+            rf"$\epsilon_{{\rm rad,{sample_label}}}\ [\mathrm{{erg\,g^{{-1}}}}]$"
+        )
+        ax.legend()
 
-    plt.show()
-    plt.close(fig)
     return fig, axes
