@@ -18,13 +18,13 @@ Output files
 No files or figures are written. ``unittest`` reports test names, pass/fail
 counts and tracebacks to stderr; exit status is nonzero on failure.
 ``ArraySnapshot`` can also be imported for an in-memory numerical example:
-``snap.project("density", res=8)`` returns a tuple of three unitful arrays:
+``snap.project_grid("density", res=8)`` returns a tuple of three unitful arrays:
 
 ``projected``
-    ``float64 (7, 7)`` density integral in ``g/cm**2``, axes x then y.
+    ``float64 (8, 8)`` density integral in ``g/cm**2``, axes x then y.
 ``xspace``, ``yspace``
-    ``float64 (8,)`` coordinate arrays in cm defining the corresponding
-    integration-map intervals. For an image, transpose ``projected`` and use
+    ``float64 (9,)`` pixel edges in cm; each value is sampled at the
+    pixel centre. For an image, transpose ``projected`` and use
     ``origin="lower"`` so x is horizontal and y vertical.
 
 Usage
@@ -47,9 +47,9 @@ session from the repository root::
     checks = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checks)
     snap = checks.ArraySnapshot()
-    projected, xspace, yspace = snap.project("density", res=8, workers=1)
-    print(projected.shape, projected.units)  # (7, 7), g/cm**2
-    values = projected.to_value("g/cm**2")  # float64 (7, 7), x/y axis order
+    projected, xspace, yspace = snap.project_grid("density", res=8, workers=1)
+    print(projected.shape, projected.units)  # (8, 8), g/cm**2
+    values = projected.to_value("g/cm**2")  # float64 (8, 8), x/y axis order
 """
 
 import os
@@ -111,6 +111,19 @@ class ArraySnapshot(Snapshot):
 
     def keys(self):
         return sorted(self._fields)
+
+
+def centre_sampled_projection(snap, res, **kwargs):
+    nx, ny, nz = res
+    coords, source_indices, x_edges, y_edges, z_edges = snap._prepare_3d_grid(
+        res=(nx + 1, ny + 1, nz + 1), endpoint=True, **kwargs
+    )
+    centres = [np.asarray(edges[1:] + edges[:-1]) / 2 for edges in (x_edges, y_edges, z_edges)]
+    query = np.stack(np.meshgrid(*centres, indexing="ij"), axis=-1)
+    _, local = KDTree(coords).query(query)
+    indices = local if source_indices is None else source_indices[local]
+    expected = np.sum(snap.density[indices] * np.diff(z_edges), axis=-1).in_base("cgs")
+    return expected, x_edges, y_edges
 
 
 class GriddingTests(unittest.TestCase):
@@ -198,30 +211,58 @@ class GriddingTests(unittest.TestCase):
                         absolute_indices
                     )
                 np.testing.assert_array_equal(streamed_indices, indices[:-1, :-1, :-1])
-                expected = np.sum(
-                    self.snap.density[indices][:-1, :-1, :-1]
-                    * (zspace[1:] - zspace[:-1]),
-                    axis=-1,
-                ).in_base("cgs")
-                actual, actual_x, actual_y = self.snap.project(
+                expected, x_edges, y_edges = centre_sampled_projection(self.snap, **kwargs)
+                actual, actual_x, actual_y = self.snap.project_grid(
                     "density", **kwargs, workers=8
                 )
+                self.assertEqual(actual.shape, (10, 9))
                 np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
                 self.assertEqual(actual.units, expected.units)
-                self.assert_unyt_equal(actual_x, xspace)
-                self.assert_unyt_equal(actual_y, yspace)
+                self.assert_unyt_equal(actual_x, x_edges)
+                self.assert_unyt_equal(actual_y, y_edges)
+
+    def test_project_and_project_grid_share_layout_and_agree(self):
+        for plane in ("xy", "xz", "yz"):
+            with self.subTest(plane=plane):
+                exact = self.snap.project("density", res=(8, 6), plane=plane)
+                grid = self.snap.project_grid(
+                    "density", res=(8, 6, 200), plane=plane, workers=1
+                )
+                self.assertEqual(exact[0].shape, (8, 6))
+                self.assertEqual(exact[0].units, grid[0].units)
+                np.testing.assert_allclose(exact[0], grid[0], rtol=1e-10, atol=0)
+                for exact_edges, grid_edges in zip(exact[1:], grid[1:]):
+                    np.testing.assert_allclose(
+                        exact_edges.to_value("cm"), grid_edges.to_value("cm"), rtol=1e-14
+                    )
+                    self.assertAlmostEqual(abs(exact_edges[0].to_value("cm")), 1.0)
+                    self.assertAlmostEqual(abs(exact_edges[-1].to_value("cm")), 1.0)
+
+    def test_slice_samples_pixel_centres(self):
+        sliced, xspace, yspace = self.snap.slice(
+            "density", res=(8, 6), slice_coord=0.1 * u.cm, volume_selection=False, workers=1
+        )
+        np.testing.assert_allclose(xspace.to_value("cm"), -1 + 2 * (np.arange(8) + 0.5) / 8)
+        np.testing.assert_allclose(yspace.to_value("cm"), -1 + 2 * (np.arange(6) + 0.5) / 6)
+        coords = np.stack([self.snap.X, self.snap.Y, self.snap.Z], axis=-1).to_value("cm")
+        query = np.stack(
+            np.meshgrid(xspace.to_value("cm"), yspace.to_value("cm"), [0.1], indexing="ij"),
+            axis=-1,
+        )[:, :, 0]
+        _, nearest = KDTree(coords).query(query)
+        self.assert_unyt_equal(sliced, self.snap.density[nearest].in_base("cgs"))
 
     def test_scalar_projection_and_worker_counts_match(self):
-        serial = self.snap.project("density", res=8, workers=1)
-        threaded = self.snap.project("density", res=8, workers=-1)
+        serial = self.snap.project_grid("density", res=8, workers=1)
+        threaded = self.snap.project_grid("density", res=8, workers=-1)
         self.assertEqual(threaded[0].units, serial[0].units)
         np.testing.assert_allclose(threaded[0], serial[0], rtol=1e-14, atol=0)
         self.assert_unyt_equal(threaded[1], serial[1])
         self.assert_unyt_equal(threaded[2], serial[2])
 
     def test_explicit_linear_spacing_preserves_default(self):
-        default = self.snap.project("density", res=(9, 8, 7), workers=1)
-        explicit = self.snap.project(
+        default = self.snap.project_grid("density", res=(9, 8, 7), workers=1)
+        explicit = self.snap.project_grid(
             "density", res=(9, 8, 7), workers=1, spacing="linear"
         )
         self.assertEqual(explicit[0].units, default[0].units)
@@ -244,14 +285,11 @@ class GriddingTests(unittest.TestCase):
         np.testing.assert_allclose(zspace.to_value("cm"), 0.2 * np.sinh(transformed))
         self.assertFalse(np.allclose(np.diff(zspace), np.diff(zspace)[0]))
 
-        expected = np.sum(
-            self.snap.density[indices][:-1, :-1, :-1] * (zspace[1:] - zspace[:-1]),
-            axis=-1,
-        ).in_base("cgs")
-        actual, actual_x, actual_y = self.snap.project("density", **kwargs, workers=8)
+        expected, x_edges, y_edges = centre_sampled_projection(self.snap, **kwargs)
+        actual, actual_x, actual_y = self.snap.project_grid("density", **kwargs, workers=8)
         np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
-        self.assert_unyt_equal(actual_x, xspace)
-        self.assert_unyt_equal(actual_y, yspace)
+        self.assert_unyt_equal(actual_x, x_edges)
+        self.assert_unyt_equal(actual_y, y_edges)
 
     def test_spacing_tracks_physical_axes_when_plane_is_permuted(self):
         _, xspace, yspace, zspace = self.snap.to_3dgrid(
@@ -359,19 +397,14 @@ class GriddingTests(unittest.TestCase):
                     "central_spacing": u.unyt_array([0.04, 0.03, 0.02], "cm"),
                     "selection": np.asarray(self.snap.Y) < 0.8,
                 }
-                indices, xspace, yspace, zspace = self.snap.to_3dgrid(
-                    **kwargs, workers=1
-                )
-                expected = np.sum(
-                    self.snap.density[indices][:-1, :-1, :-1] * np.diff(zspace), axis=-1
-                ).in_base("cgs")
-                actual, actual_x, actual_y = self.snap.project(
+                expected, x_edges, y_edges = centre_sampled_projection(self.snap, **kwargs)
+                actual, actual_x, actual_y = self.snap.project_grid(
                     "density", **kwargs, workers=1
                 )
                 np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
                 self.assertEqual(actual.units, expected.units)
-                self.assert_unyt_equal(actual_x, xspace)
-                self.assert_unyt_equal(actual_y, yspace)
+                self.assert_unyt_equal(actual_x, x_edges)
+                self.assert_unyt_equal(actual_y, y_edges)
 
     def test_central_spacing_linear_limit_and_default_are_unchanged(self):
         for endpoint in (False, True):
@@ -419,13 +452,13 @@ class GriddingTests(unittest.TestCase):
 
     def test_invalid_spacing_and_scale_are_clear(self):
         with self.assertRaisesRegex(ValueError, "three-element"):
-            self.snap.project("density", res=8, spacing=("linear", "sinh"))
+            self.snap.project_grid("density", res=8, spacing=("linear", "sinh"))
         with self.assertRaisesRegex(ValueError, "Unsupported grid spacing"):
-            self.snap.project("density", res=8, spacing=("linear", "linear", "log"))
+            self.snap.project_grid("density", res=8, spacing=("linear", "linear", "log"))
         with self.assertRaisesRegex(ValueError, "sinh_scale|central_spacing"):
-            self.snap.project("density", res=8, spacing=("linear", "linear", "sinh"))
+            self.snap.project_grid("density", res=8, spacing=("linear", "linear", "sinh"))
         with self.assertRaisesRegex(ValueError, "strictly positive"):
-            self.snap.project(
+            self.snap.project_grid(
                 "density",
                 res=8,
                 spacing=("linear", "linear", "sinh"),
@@ -433,23 +466,15 @@ class GriddingTests(unittest.TestCase):
             )
 
     def test_invalid_and_empty_selections_are_clear(self):
-        with self.assertRaisesRegex(ValueError, "selection must have shape"):
-            self.snap.project("density", res=8, selection=np.ones(3, dtype=bool))
-        with self.assertRaisesRegex(ValueError, "empty cell selection"):
-            self.snap.project(
-                "density", res=8, selection=np.zeros(len(self.snap.X), dtype=bool)
-            )
-        with self.assertRaisesRegex(ValueError, "empty cell selection"):
-            self.snap.slice(
-                "density",
-                res=8,
-                selection=np.zeros(len(self.snap.X), dtype=bool),
-                volume_selection=False,
-            )
-
-    def test_projection_resolution_must_support_integration(self):
-        with self.assertRaisesRegex(ValueError, "at least 2"):
-            self.snap.project("density", res=(8, 8, 1))
+        empty = np.zeros(len(self.snap.X), dtype=bool)
+        for project in (self.snap.project, self.snap.project_grid):
+            with self.subTest(project=project.__name__):
+                with self.assertRaisesRegex(ValueError, "selection must have shape"):
+                    project("density", res=8, selection=np.ones(3, dtype=bool))
+                with self.assertRaisesRegex(ValueError, "Empty cell selection"):
+                    project("density", res=8, selection=empty)
+        with self.assertRaisesRegex(ValueError, "Empty cell selection"):
+            self.snap.slice("density", res=8, selection=empty, volume_selection=False)
 
 
 class PlotWorkerForwardingTests(unittest.TestCase):
@@ -466,34 +491,52 @@ class PlotWorkerForwardingTests(unittest.TestCase):
         self.assertEqual(snap.slice.call_args.kwargs["workers"], -1)
 
     @patch("richio.plots.scalar_map")
-    def test_projection_forwards_workers_and_spacing(self, scalar_map):
+    def test_projection_defaults_to_vortrace(self, scalar_map):
         snap = Mock()
         grid = np.ones((2, 2)) * u.g / u.cm**2
         axis = np.arange(3) * u.cm
         snap.project.return_value = grid, axis, axis
         scalar_map.return_value = Mock(), Mock()
 
+        SnapshotPlotter(snap).projection("density", 2)
+
+        snap.project_grid.assert_not_called()
+        self.assertNotIn("workers", snap.project.call_args.kwargs)
+        self.assertEqual(snap.project.call_args.kwargs["plane"], "xy")
+
+    @patch("richio.plots.scalar_map")
+    def test_grid_projection_forwards_workers_and_spacing(self, scalar_map):
+        snap = Mock()
+        grid = np.ones((2, 2)) * u.g / u.cm**2
+        axis = np.arange(3) * u.cm
+        snap.project_grid.return_value = grid, axis, axis
+        scalar_map.return_value = Mock(), Mock()
+
         SnapshotPlotter(snap).projection(
             "density",
             3,
+            method="grid",
             workers=4,
             spacing=("sinh", "linear", "sinh"),
             sinh_scale=(2 * u.cm, None, None),
             central_spacing=(None, None, 0.1 * u.cm),
         )
 
-        self.assertEqual(snap.project.call_args.kwargs["workers"], 4)
+        snap.project.assert_not_called()
+        self.assertEqual(snap.project_grid.call_args.kwargs["workers"], 4)
         self.assertEqual(
-            snap.project.call_args.kwargs["spacing"],
+            snap.project_grid.call_args.kwargs["spacing"],
             ("sinh", "linear", "sinh"),
         )
         self.assertEqual(
-            snap.project.call_args.kwargs["sinh_scale"], (2 * u.cm, None, None)
+            snap.project_grid.call_args.kwargs["sinh_scale"], (2 * u.cm, None, None)
         )
         self.assertEqual(
-            snap.project.call_args.kwargs["central_spacing"], (None, None, 0.1 * u.cm)
+            snap.project_grid.call_args.kwargs["central_spacing"], (None, None, 0.1 * u.cm)
         )
         self.assertNotIn("central_spacing", scalar_map.call_args.kwargs)
+        with self.assertRaisesRegex(ValueError, "method"):
+            SnapshotPlotter(snap).projection("density", 3, method="nearest")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 # %%
 import richio
-import unyt as u
 import vortrace as vt
 import numpy as np
 import matplotlib.pyplot as plt
@@ -24,22 +23,18 @@ pc = vt.ProjectionCloud(
 )  # take (N,3) as position
 colrho_vt = pc.grid_projection(
     extent=box[[[0, 3], [1, 4]]].to_value("cm"),
-    nres=512,
+    nres=128,
     bounds=box[[2, 5]].to_value("cm"),
     center=None,
 )
 print("Vortrace projection", time.perf_counter() - t0)
-
-colrho_vt = colrho_vt[:-1, :-1]
 
 # %%
 t0 = time.perf_counter()
 colrho_rc, xgrid, ygrid = snap.project(
     data="density",
     box_size=box,
-    res=512,
-    spacing=["linear", "linear", "sinh"],
-    sinh_scale=0.1 * u.Rsun,
+    res=128,
 )
 print("richio interpolation projection", time.perf_counter() - t0)
 colrho_rc = colrho_rc.to_value("g/cm**2")
